@@ -10,6 +10,7 @@ const DEFAULT_TIMEOUT = 1000;
 export interface CreateOptions {
 	ref?: (value: State) => void;
 	strict?: boolean;
+	sort?: boolean;
 }
 
 export interface State {
@@ -45,6 +46,7 @@ const IDLE_CALLBACK_IS_SUPPORTED = typeof requestIdleCallback === "function";
 export function createHaesh(options: CreateOptions = {}) {
 	const ref = options.ref;
 	const strict = options.strict ?? true;
+	const sort = options.sort ?? true;
 
 	const state: State = {
 		stringHash_Map: new Map(),
@@ -192,7 +194,7 @@ export function createHaesh(options: CreateOptions = {}) {
 			sum[i] = hashValue(item, type);
 		}
 
-		if (sum.length > 1) {
+		if (sum.length > 1 && sort) {
 			sum.sort();
 		}
 
@@ -208,7 +210,7 @@ export function createHaesh(options: CreateOptions = {}) {
 		const keys = Object.keys(value);
 		const length = keys.length;
 
-		if (length > 1) {
+		if (length > 1 && sort) {
 			keys.sort();
 		}
 
