@@ -192,11 +192,9 @@ const rounds: Array<{
 		],
 	},
 ];
-const [æ] = createHaesh({
-	strict: false,
-});
+const [æ] = createHaesh();
 
-const REPEAT = 1_000_000;
+const REPEAT = 1_000;
 
 let totalSlowdown = 0;
 let testsCount = 0;

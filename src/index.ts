@@ -1,147 +1,218 @@
 import type { ReadonlyDeep } from "type-fest";
 
-// Cache commonly used values
-const EMPTY_STRING = "";
-const NULL_HASH = "n";
-const TRUE_HASH = "t";
-const FALSE_HASH = "f";
-const DEFAULT_TIMEOUT = 1000;
+// haesh — stable references for structurally-equal Records and Tuples.
+//
+// Every value maps to a short, collision-free structural token:
+//   undefined "u" | null "0" | true "T" | false "F"
+//   number "n<value>" | bigint "B<value>"
+//   string "s<id>" | function "f<id>" | object/array node "#<id>"
+//
+// Object keys are interned to ids too, so no raw user text ever lands in a
+// structural key. Two structurally different values can never share a key, and
+// the key's size is independent of the content it stands for.
+//
+// Design: fast by default, safety opt-in.
+//   - freeze:     default OFF. Immutability is enforced statically via ReadonlyDeep;
+//                 pay Object.freeze at runtime only when you ask for it.
+//   - sortArrays: default OFF. Arrays are ordered Tuples ([1,2] !== [2,1]).
+//                 Turn on to treat arrays as unordered multisets.
+// Canonical nodes are held via WeakRef and reclaimed automatically once no
+// external references remain — no timers, no maxAge, no manual GC needed.
+
+const TOKEN_UNDEFINED = "u";
+const TOKEN_NULL = "0";
+const TOKEN_TRUE = "T";
+const TOKEN_FALSE = "F";
+
+const TO_STRING = Object.prototype.toString;
+const OBJECT_TAG = "[object Object]";
+const ARRAY_TAG = "[object Array]";
 
 export interface CreateOptions {
-	ref?: (value: State) => void;
-	strict?: boolean;
-	sort?: boolean;
+	/** Freeze canonical values at runtime. Default: false (use ReadonlyDeep statically). */
+	freeze?: boolean;
+	/** Treat arrays as unordered multisets. Default: false (ordered Tuples). */
+	sortArrays?: boolean;
+	/** Introspection hook for tests and benchmarks. */
+	ref?: (state: State) => void;
+}
+
+interface NodeEntry {
+	token: string;
+	ref: WeakRef<object>;
 }
 
 export interface State {
-	stringHash_Map: Map<string, string>;
-	functionHash_Map: Map<string, string>;
-	referenceKey_object_Map: Map<string, object>;
-	referenceKey_queue_Map: Map<string, number>;
-	object_referenceKey_Map: WeakMap<object, string>;
+	string_id_Map: Map<string, number>;
+	function_id_Map: Map<string, number>;
+	sum_node_Map: Map<string, NodeEntry>;
+	node_token_Map: WeakMap<object, string>;
 }
-
-function hashOfNumber(value: number): string {
-	return `n${value}`;
-}
-
-function hashOfBoolean(value: boolean): string {
-	return value ? TRUE_HASH : FALSE_HASH;
-}
-
-function hashOfUndefined(): string {
-	return EMPTY_STRING;
-}
-
-function hashOfNull(): string {
-	return NULL_HASH;
-}
-
-function hashOfBigint(value: bigint): string {
-	return `B${value}`;
-}
-
-const IDLE_CALLBACK_IS_SUPPORTED = typeof requestIdleCallback === "function";
 
 export function createHaesh(options: CreateOptions = {}) {
-	const ref = options.ref;
-	const strict = options.strict ?? true;
-	const sort = options.sort ?? true;
+	const freeze = options.freeze ?? false;
+	const sortArrays = options.sortArrays ?? false;
 
 	const state: State = {
-		stringHash_Map: new Map(),
-		functionHash_Map: new Map(),
-		referenceKey_object_Map: new Map(),
-		referenceKey_queue_Map: new Map(),
-		object_referenceKey_Map: new WeakMap(),
+		string_id_Map: new Map(),
+		function_id_Map: new Map(),
+		sum_node_Map: new Map(),
+		node_token_Map: new WeakMap(),
 	};
+	options.ref?.(state);
 
-	if (ref) {
-		ref(state);
-	}
+	let nextNodeId = 0;
+	// Output register: tokenOf() returns the token string and writes the canonical
+	// value here. Recursion is synchronous and depth-first, so the caller reads
+	// `out` immediately after the call, before the next tokenOf() overwrites it.
+	// This avoids allocating a [token, value] pair for every value in the tree.
+	let out: unknown;
 
-	function hashOfString(value: string): string {
-		const hash = state.stringHash_Map.get(value);
-
-		if (hash) {
-			return hash;
-		} else {
-			const hash = `s${state.stringHash_Map.size}`;
-			state.stringHash_Map.set(value, hash);
-
-			return hash;
+	const registry = new FinalizationRegistry<string>((structKey) => {
+		const entry = state.sum_node_Map.get(structKey);
+		if (entry && entry.ref.deref() === undefined) {
+			state.sum_node_Map.delete(structKey);
 		}
-	}
+	});
 
-	function hashOfFunction(value: Function): string {
-		const content = value.toString();
-		const hash = state.functionHash_Map.get(content);
-
-		if (hash) {
-			return hash;
-		} else {
-			const hash = `"f${state.functionHash_Map.size}"`;
-			state.functionHash_Map.set(content, hash);
-
-			return hash;
+	function stringToken(value: string): string {
+		let id = state.string_id_Map.get(value);
+		if (id === undefined) {
+			id = state.string_id_Map.size;
+			state.string_id_Map.set(value, id);
 		}
+		return "s" + id;
 	}
 
-	function setReferenceKeyMaxAge(referenceKey: string, maxAge: number): void {
-		if (maxAge === Infinity) {
-			state.referenceKey_queue_Map.delete(referenceKey);
-		} else {
-			state.referenceKey_queue_Map.set(referenceKey, Date.now() + maxAge);
+	function functionToken(value: Function): string {
+		const source = value.toString();
+		let id = state.function_id_Map.get(source);
+		if (id === undefined) {
+			id = state.function_id_Map.size;
+			state.function_id_Map.set(source, id);
 		}
+		return "f" + id;
 	}
 
-	let gcTimeout: Timer | null = null;
-	let gcIdleId: number | null = null;
+	function storeNode(structKey: string, copy: object): string {
+		const node = freeze ? Object.freeze(copy) : copy;
+		const token = "#" + nextNodeId++;
+		state.sum_node_Map.set(structKey, { token, ref: new WeakRef(node) });
+		state.node_token_Map.set(node, token);
+		registry.register(node, structKey);
+		out = node;
+		return token;
+	}
 
-	function collectGarbage(): void {
-		const now = Date.now();
-		const keysToDelete: string[] = [];
-
-		for (const [referenceKey, diedAt] of state.referenceKey_queue_Map) {
-			if (diedAt < now) {
-				keysToDelete.push(referenceKey);
+	// Sort only when needed: Object.keys order is insertion order, which is
+	// already sorted for most real-world literals. The O(n) check is cheaper
+	// than an unconditional sort.
+	function sortedKeys(value: object): string[] {
+		const keys = Object.keys(value);
+		for (let i = 1; i < keys.length; i++) {
+			if (keys[i - 1] > keys[i]) {
+				keys.sort();
+				break;
 			}
 		}
-
-		for (const key of keysToDelete) {
-			state.referenceKey_object_Map.delete(key);
-			state.referenceKey_queue_Map.delete(key);
-		}
-
-		if (gcIdleId) {
-			cancelIdleCallback(gcIdleId);
-			gcIdleId = null;
-		}
-
-		if (gcTimeout) {
-			clearTimeout(gcTimeout);
-			gcTimeout = null;
-		}
+		return keys;
 	}
 
-	function scheduleNextGC(): void {
-		if (IDLE_CALLBACK_IS_SUPPORTED) {
-			if (!gcIdleId) {
-				gcIdleId = requestIdleCallback(collectGarbage, {
-					timeout: DEFAULT_TIMEOUT,
-				});
-			}
-		} else {
-			if (!gcTimeout) {
-				gcTimeout = setTimeout(collectGarbage, DEFAULT_TIMEOUT);
+	function tokenOfObject(value: Record<string, unknown>): string {
+		const keys = sortedKeys(value); // Records are unordered — normalize key order
+		const length = keys.length;
+
+		const copy: Record<string, unknown> = {};
+		const tokens = new Array(length);
+		for (let i = 0; i < length; i++) {
+			const key = keys[i];
+			const valueToken = tokenOf(value[key]);
+			copy[key] = out; // propagate canonical child into the stored node
+			tokens[i] = stringToken(key) + ":" + valueToken;
+		}
+
+		const structKey = "{" + tokens.join(",") + "}";
+		const entry = state.sum_node_Map.get(structKey);
+		if (entry) {
+			const node = entry.ref.deref();
+			if (node) {
+				out = node;
+				return entry.token;
 			}
 		}
+		return storeNode(structKey, copy);
 	}
 
-	function getValueType(value: any): string {
-		if (value === null) return "null";
-		if (value === undefined) return "undefined";
-		return typeof value;
+	function tokenOfArray(value: unknown[]): string {
+		const length = value.length;
+		const copy = new Array(length);
+		const tokens = new Array(length);
+		for (let i = 0; i < length; i++) {
+			tokens[i] = tokenOf(value[i]);
+			copy[i] = out;
+		}
+		if (sortArrays && length > 1) tokens.sort();
+
+		const structKey = "[" + tokens.join(",") + "]";
+		const entry = state.sum_node_Map.get(structKey);
+		if (entry) {
+			const node = entry.ref.deref();
+			if (node) {
+				out = node;
+				return entry.token;
+			}
+		}
+		return storeNode(structKey, copy);
+	}
+
+	// Returns the structural token and writes the canonical value into `out`.
+	function tokenOf(value: unknown): string {
+		if (value === undefined) {
+			out = value;
+			return TOKEN_UNDEFINED;
+		}
+		if (value === null) {
+			out = value;
+			return TOKEN_NULL;
+		}
+		if (value === true) {
+			out = value;
+			return TOKEN_TRUE;
+		}
+		if (value === false) {
+			out = value;
+			return TOKEN_FALSE;
+		}
+
+		switch (typeof value) {
+			case "string":
+				out = value;
+				return stringToken(value);
+			case "number":
+				out = value;
+				return "n" + value;
+			case "bigint":
+				out = value;
+				return "B" + value;
+			case "function":
+				out = value;
+				return functionToken(value as Function);
+			case "object": {
+				// Identity fast path: already a canonical node from this instance.
+				const known = state.node_token_Map.get(value as object);
+				if (known !== undefined) {
+					out = value;
+					return known;
+				}
+				const tag = TO_STRING.call(value);
+				if (tag === ARRAY_TAG) return tokenOfArray(value as unknown[]);
+				if (tag === OBJECT_TAG)
+					return tokenOfObject(value as Record<string, unknown>);
+				throw new TypeError(`haesh cannot hash ${tag}`);
+			}
+			default:
+				throw new TypeError(`haesh cannot hash ${typeof value}`);
+		}
 	}
 
 	function haesh<
@@ -152,168 +223,36 @@ export function createHaesh(options: CreateOptions = {}) {
 			| ArrayValue
 			| ReadonlyDeep<ObjectValue>
 			| ReadonlyDeep<ArrayValue>
-	>(value: T, maxAge: number = Infinity): ReadonlyDeep<T> {
-		if (value == null) return value as ReadonlyDeep<T>;
-
-		if (!value || typeof value !== "object") {
+	>(value: T): ReadonlyDeep<T> {
+		if (value === null || value === undefined) return value as ReadonlyDeep<T>;
+		if (typeof value !== "object") {
 			throw new TypeError(
-				`Value must be an object or an array, got ${getValueType(value)}`
+				`haesh expects an object or array, got ${typeof value}`
 			);
 		}
-
-		if (maxAge !== Infinity) {
-			scheduleNextGC();
-		}
-
-		const cachedKey = state.object_referenceKey_Map.get(value);
-		if (cachedKey) {
-			setReferenceKeyMaxAge(cachedKey, maxAge);
-			return value as ReadonlyDeep<T>;
-		}
-
-		if (Array.isArray(value)) {
-			return hashArray(value, maxAge) as ReadonlyDeep<T>;
-		} else {
-			return hashObject(value as ObjectValue, maxAge) as ReadonlyDeep<T>;
-		}
+		tokenOf(value);
+		return out as ReadonlyDeep<T>;
 	}
 
-	function hashArray<T extends ArrayValue>(
-		value: T,
-		maxAge: number
-	): Readonly<T> {
-		const length = value.length;
-		const sum = new Array(length);
-		const copy = new Array(length);
-
-		for (let i = 0; i < length; i++) {
-			const item = value[i];
-			const type = getValueType(item);
-
-			copy[i] = item;
-			sum[i] = hashValue(item, type);
-		}
-
-		if (sum.length > 1 && sort) {
-			sum.sort();
-		}
-
-		const key = `[${sum.join(",")}]`;
-		return finalizeHash(key, copy, maxAge) as T;
-	}
-
-	function hashObject<T extends ObjectValue>(
-		value: T,
-		maxAge: number
-	): Readonly<T> {
-		const copy = {} as ObjectValue;
-		const keys = Object.keys(value);
-		const length = keys.length;
-
-		if (length > 1 && sort) {
-			keys.sort();
-		}
-
-		const sum = new Array(length);
-		for (let i = 0; i < length; i++) {
-			const key = keys[i];
-			const item = value[key];
-			const type = getValueType(item);
-
-			copy[key] = item;
-			sum[i] = `${key}:${hashValue(item, type)}`;
-		}
-
-		const key = `{${sum.join(",")}}`;
-		return finalizeHash(key, copy, maxAge) as T;
-	}
-
-	function hashValue(item: any, type: string): string {
-		switch (type) {
-			case "string":
-				return hashOfString(item);
-			case "number":
-				return hashOfNumber(item);
-			case "boolean":
-				return hashOfBoolean(item);
-			case "undefined":
-				return hashOfUndefined();
-			case "bigint":
-				return hashOfBigint(item);
-			case "function":
-				return hashOfFunction(item);
-			case "object":
-			case "null":
-				if (item === null) return hashOfNull();
-				return hashReference(item);
-			default:
-				throw new Error(`Not implemented typeof item: '${type}'`);
-		}
-	}
-
-	function recover(value: ObjectValue | ArrayValue, maxAge: number = Infinity) {
-		return haesh(value, maxAge);
-	}
-
-	// Handle object references
-	function hashReference(item: object): string {
-		const cachedKey = state.object_referenceKey_Map.get(item);
-
-		if (!cachedKey && !strict) {
-			const newItem = recover(item as ObjectValue | ArrayValue);
-			const newCachedKey = state.object_referenceKey_Map.get(newItem);
-
-			if (!newCachedKey) {
-				throw new Error("Reference is missing in memory");
-			}
-
-			return newCachedKey;
-		}
-
-		if (!cachedKey) {
-			throw new Error("Reference is missing in memory");
-		}
-
-		return cachedKey;
-	}
-
-	// Finalize hash creation and storage
-	function finalizeHash<T>(key: string, value: T, maxAge: number): Readonly<T> {
-		setReferenceKeyMaxAge(key, maxAge);
-
-		const existing = state.referenceKey_object_Map.get(key) as T;
-		if (existing) return existing;
-
-		const frozen = Object.freeze(value);
-		state.referenceKey_object_Map.set(key, frozen);
-		state.object_referenceKey_Map.set(frozen, key);
-
-		return frozen;
-	}
-
-	function destroy() {
-		if (IDLE_CALLBACK_IS_SUPPORTED && gcIdleId) {
-			cancelIdleCallback(gcIdleId);
-		}
-
-		if (gcTimeout) {
-			clearTimeout(gcTimeout);
-		}
-
-		gcIdleId = null;
-		gcTimeout = null;
-
-		state.stringHash_Map.clear();
-		state.functionHash_Map.clear();
-		state.referenceKey_object_Map.clear();
-		state.referenceKey_queue_Map.clear();
-		state.object_referenceKey_Map = new WeakMap();
+	function destroy(): void {
+		state.string_id_Map.clear();
+		state.function_id_Map.clear();
+		state.sum_node_Map.clear();
+		state.node_token_Map = new WeakMap();
+		nextNodeId = 0;
 	}
 
 	return [haesh, destroy] as const;
 }
 
-export type Primitive = Function | string | number | boolean | null | undefined;
+export type Primitive =
+	| Function
+	| string
+	| number
+	| bigint
+	| boolean
+	| null
+	| undefined;
 export type ObjectValue = { [Key in PropertyKey]: Value };
 export type ArrayValue = Array<Value>;
 export type Value = Primitive | ObjectValue | ArrayValue;
