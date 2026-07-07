@@ -11,6 +11,7 @@
 //
 // Run: bun run benchmark.honest.ts
 
+import { dequal } from "dequal";
 import { createHaesh } from "./src/index.ts";
 
 // --- seeded PRNG (deterministic across runs) --------------------------------
@@ -152,6 +153,16 @@ bench("warm-same", N, () => {
 	};
 });
 
+console.log("\n2b. warm hit, same non-canonical input re-hashed  (unchanged props object)");
+bench("warm-input (memoized instance)", N, () => {
+	const [ae] = createHaesh();
+	dataset.forEach((d) => ae(d));
+	clones.forEach((c) => ae(c)); // first hash memoizes each instance
+	return () => {
+		for (let i = 0; i < N; i++) sink(ae(clones[i]));
+	};
+});
+
 console.log("\n3. warm hit, structurally-equal NEW object  (re-render, worst case)");
 bench("warm-equal (deep fresh)", N, () => {
 	const [ae] = createHaesh();
@@ -175,7 +186,9 @@ console.log("\n4. memory: are unreferenced canonical values reclaimable?");
 {
 	let captured: import("./src/index.ts").State | undefined;
 	const [ae] = createHaesh({ ref: (s) => (captured = s) });
-	dataset.forEach((d) => ae(d)); // returns discarded — nothing external holds them
+	// hash TEMPORARY inputs: the input memo intentionally keeps a node alive
+	// while its input instance lives, so long-lived inputs would pin nodes
+	dataset.forEach((d) => ae(clone(d)));
 	console.log(`  after hashing:            nodes=${captured!.sum_node_Map.size} strings=${captured!.string_id_Map.size}`);
 	Bun.gc(true);
 	await new Promise((r) => setTimeout(r, 60));
@@ -189,6 +202,11 @@ console.log("\n========== baselines (re-render workload) ==========");
 bench("deep-equal (useMemo)", N, () => {
 	return () => {
 		for (let i = 0; i < N; i++) SINK += deepEqual(clones[i], dataset[i]) ? 1 : 0;
+	};
+});
+bench("dequal (lukeed)", N, () => {
+	return () => {
+		for (let i = 0; i < N; i++) SINK += dequal(clones[i], dataset[i]) ? 1 : 0;
 	};
 });
 bench("JSON.stringify key", N, () => {

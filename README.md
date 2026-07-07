@@ -10,6 +10,7 @@ A tiny library for stable object and array references — Records and Tuples wit
 - Nested values are canonicalized automatically and shared: `æ({ a: { b: 1 } }).a === æ({ b: 1 })`
 - Functions are allowed as values, matched by their source text
 - Memory is reclaimed automatically: canonical values are held via `WeakRef` and dropped once nothing references them — no timers, no manual cleanup needed
+- Structural lookup is a trie of Maps — no string key is built or hashed per value, and re-hashing the same input instance (an unchanged props object) is a single `WeakMap` lookup
 
 ## Usage
 
@@ -52,17 +53,19 @@ Clears all internal state. Usable directly as a React `useEffect` cleanup. Usual
 
 ## Performance
 
-Numbers from `bun run benchmark.honest.ts` (Bun, Apple Silicon, median ns per operation over a mixed ~70k-node dataset):
+Numbers from `bun run benchmark.honest.ts` (Bun, Apple Silicon, medians over a mixed ~70k-node dataset):
 
-| scenario | cost |
-| --- | --- |
-| warm hit, same input object (identity) | ~40 ns |
-| warm hit, shallow-fresh object with canonical children — the typical re-render | ~1,100 ns |
-| warm hit, fully fresh deep tree (every node rebuilt) | ~9,300 ns |
-| cold miss (first time a structure is seen) | ~11,000 ns |
-| deep-equal check (`useMemo` comparison) on the same workload | ~800 ns |
+| scenario | time | operations/sec |
+| --- | --- | --- |
+| warm hit, same input instance re-hashed (unchanged props object) | ~38 ns | ~26,000,000 |
+| warm hit, canonical value (identity) | ~48 ns | ~21,000,000 |
+| warm hit, shallow-fresh object with canonical children — the typical re-render | ~630 ns | ~1,600,000 |
+| warm hit, fully fresh deep tree (every node rebuilt) | ~4,400 ns | ~230,000 |
+| cold miss (first time a structure is seen) | ~12,000 ns | ~83,000 |
 
-Build values bottom-up (hash children first, or spread an already-canonical object) and re-render checks stay near the ~1µs path. Hashing a deep tree of entirely fresh objects every time is the slow path — at that point a plain deep-equal is cheaper, so structure your updates to reuse canonical children.
+Re-hashing an unchanged input, or a shallow-fresh object whose children are already canonical, is cheaper than the deep-equal check it replaces (~800 ns on the same workload). Hashing a deep tree of entirely fresh objects every time is the slow path — structure updates to reuse canonical children (build bottom-up, or spread an already-canonical object).
+
+One memory note: a canonical value stays alive at least as long as any input instance it was derived from — dropping all references to both frees it automatically.
 
 ## A React Hook
 

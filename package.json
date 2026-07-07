@@ -1,6 +1,6 @@
 {
 	"name": "haesh",
-	"version": "0.0.2",
+	"version": "0.1.0",
 	"license": "MIT",
 	"description": "Create stable object references",
 	"type": "module",
@@ -38,6 +38,7 @@
 	},
 	"devDependencies": {
 		"@types/bun": "latest",
+		"dequal": "^2.0.3",
 		"tsup": "^8.3.6",
 		"type-fest": "^4.35.0"
 	},

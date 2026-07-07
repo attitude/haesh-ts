@@ -2,51 +2,53 @@ import type { ReadonlyDeep } from "type-fest";
 
 // haesh — stable references for structurally-equal Records and Tuples.
 //
-// Every value maps to a short, collision-free structural token:
-//   undefined "u" | null "0" | true "T" | false "F"
-//   number "n<value>" | bigint "B<value>"
-//   string "s<id>" | function "f<id>" | object/array node "#<id>"
+// The structural cache is a trie of nested Maps — no per-node string key is
+// ever built or hashed. Node identity is a walk: object nodes alternate
+// key-level steps (raw property-name strings) and value-level steps; array
+// nodes take one value-level step per element. Value-level edge keys:
+//   numbers, bigints, booleans, null, undefined  -> raw values (type-distinct
+//                                                   under SameValueZero)
+//   strings   -> interned "s<id>"   (namespaced so they cannot collide with)
+//   functions -> interned "f<id>"   (child tokens below)
+//   objects   -> canonical token "#<id>" (a string, NOT the object itself —
+//                object edge keys would strongly pin children and break GC)
 //
-// Object keys are interned to ids too, so no raw user text ever lands in a
-// structural key. Two structurally different values can never share a key, and
-// the key's size is independent of the content it stands for.
+// The canonical node hangs off the terminal map under a private LEAF symbol,
+// held via WeakRef. When a node is collected, a FinalizationRegistry removes
+// the leaf and unwinds the recorded path, deleting trie maps that became
+// empty — dead structures leave no skeleton behind.
 //
 // Design: fast by default, safety opt-in.
-//   - freeze:     default OFF. Immutability is enforced statically via ReadonlyDeep;
-//                 pay Object.freeze at runtime only when you ask for it.
+//   - freeze:     default OFF. Immutability is enforced statically via ReadonlyDeep.
 //   - sortArrays: default OFF. Arrays are ordered Tuples ([1,2] !== [2,1]).
-//                 Turn on to treat arrays as unordered multisets.
-// Canonical nodes are held via WeakRef and reclaimed automatically once no
-// external references remain — no timers, no maxAge, no manual GC needed.
 
-const TOKEN_UNDEFINED = "u";
-const TOKEN_NULL = "0";
-const TOKEN_TRUE = "T";
-const TOKEN_FALSE = "F";
+const LEAF = Symbol("leaf");
 
 const TO_STRING = Object.prototype.toString;
-const OBJECT_TAG = "[object Object]";
-const ARRAY_TAG = "[object Array]";
+const IS_ARRAY = Array.isArray;
 
 export interface CreateOptions {
-	/** Freeze canonical values at runtime. Default: false (use ReadonlyDeep statically). */
 	freeze?: boolean;
-	/** Treat arrays as unordered multisets. Default: false (ordered Tuples). */
 	sortArrays?: boolean;
-	/** Introspection hook for tests and benchmarks. */
 	ref?: (state: State) => void;
 }
 
-interface NodeEntry {
+interface LeafEntry {
 	token: string;
 	ref: WeakRef<object>;
 }
 
+type Trie = Map<unknown, unknown>; // edges -> Trie, plus [LEAF] -> LeafEntry
+
 export interface State {
-	string_id_Map: Map<string, number>;
-	function_id_Map: Map<string, number>;
-	sum_node_Map: Map<string, NodeEntry>;
+	string_id_Map: Map<string, string>;
+	function_id_Map: Map<string, string>;
+	object_trie: Trie;
+	array_trie: Trie;
+	/** token -> leaf, for observability + GC accounting (mirrors leaves) */
+	sum_node_Map: Map<string, LeafEntry>;
 	node_token_Map: WeakMap<object, string>;
+	input_node_Map: WeakMap<object, object>;
 }
 
 export function createHaesh(options: CreateOptions = {}) {
@@ -56,57 +58,92 @@ export function createHaesh(options: CreateOptions = {}) {
 	const state: State = {
 		string_id_Map: new Map(),
 		function_id_Map: new Map(),
+		object_trie: new Map(),
+		array_trie: new Map(),
 		sum_node_Map: new Map(),
 		node_token_Map: new WeakMap(),
+		input_node_Map: new WeakMap(),
 	};
 	options.ref?.(state);
 
 	let nextNodeId = 0;
-	// Output register: tokenOf() returns the token string and writes the canonical
-	// value here. Recursion is synchronous and depth-first, so the caller reads
-	// `out` immediately after the call, before the next tokenOf() overwrites it.
-	// This avoids allocating a [token, value] pair for every value in the tree.
 	let out: unknown;
+	// ordinals give a total order over edge keys for sortArrays
+	let nextOrdinal = 0;
+	const ordinal_Map = new Map<unknown, number>();
 
-	const registry = new FinalizationRegistry<string>((structKey) => {
-		const entry = state.sum_node_Map.get(structKey);
+	// On finalization: drop the leaf, then unwind the recorded path deleting
+	// trie maps that became empty, so dead structures leave no skeleton behind.
+	const registry = new FinalizationRegistry<{
+		token: string;
+		maps: Trie[]; // maps[0] is the trie root, maps[maps.length-1] holds LEAF
+		edges: unknown[]; // edges[i] connects maps[i] -> maps[i+1]
+	}>(({ token, maps, edges }) => {
+		const leaf = maps[maps.length - 1];
+		const entry = leaf.get(LEAF) as LeafEntry | undefined;
 		if (entry && entry.ref.deref() === undefined) {
-			state.sum_node_Map.delete(structKey);
+			leaf.delete(LEAF);
+			state.sum_node_Map.delete(token);
+			for (let i = maps.length - 1; i > 0; i--) {
+				if (maps[i].size !== 0) break;
+				maps[i - 1].delete(edges[i - 1]);
+			}
 		}
 	});
 
 	function stringToken(value: string): string {
-		let id = state.string_id_Map.get(value);
-		if (id === undefined) {
-			id = state.string_id_Map.size;
-			state.string_id_Map.set(value, id);
+		let token = state.string_id_Map.get(value);
+		if (token === undefined) {
+			token = "s" + state.string_id_Map.size;
+			state.string_id_Map.set(value, token);
 		}
-		return "s" + id;
+		return token;
 	}
 
 	function functionToken(value: Function): string {
 		const source = value.toString();
-		let id = state.function_id_Map.get(source);
-		if (id === undefined) {
-			id = state.function_id_Map.size;
-			state.function_id_Map.set(source, id);
+		let token = state.function_id_Map.get(source);
+		if (token === undefined) {
+			token = "f" + state.function_id_Map.size;
+			state.function_id_Map.set(source, token);
 		}
-		return "f" + id;
+		return token;
 	}
 
-	function storeNode(structKey: string, copy: object): string {
+	function step(map: Trie, edge: unknown): Trie {
+		let next = map.get(edge) as Trie | undefined;
+		if (next === undefined) {
+			next = new Map();
+			map.set(edge, next);
+		}
+		return next;
+	}
+
+	function storeLeaf(leaf: Trie, copy: object, maps: Trie[], edges: unknown[]): string {
 		const node = freeze ? Object.freeze(copy) : copy;
 		const token = "#" + nextNodeId++;
-		state.sum_node_Map.set(structKey, { token, ref: new WeakRef(node) });
+		const entry: LeafEntry = { token, ref: new WeakRef(node) };
+		leaf.set(LEAF, entry);
+		state.sum_node_Map.set(token, entry);
 		state.node_token_Map.set(node, token);
-		registry.register(node, structKey);
+		registry.register(node, { token, maps, edges });
 		out = node;
 		return token;
 	}
 
-	// Sort only when needed: Object.keys order is insertion order, which is
-	// already sorted for most real-world literals. The O(n) check is cheaper
-	// than an unconditional sort.
+	// Store-path only: re-walk from the root recording the map chain for GC
+	// pruning. Children in `copy` are already canonical, so recomputing their
+	// edges hits the fast paths.
+	function capturePath(root: Trie, walkEdges: unknown[]): { maps: Trie[]; edges: unknown[] } {
+		const maps: Trie[] = [root];
+		let map = root;
+		for (let i = 0; i < walkEdges.length; i++) {
+			map = map.get(walkEdges[i]) as Trie;
+			maps.push(map);
+		}
+		return { maps, edges: walkEdges };
+	}
+
 	function sortedKeys(value: object): string[] {
 		const keys = Object.keys(value);
 		for (let i = 1; i < keys.length; i++) {
@@ -118,21 +155,30 @@ export function createHaesh(options: CreateOptions = {}) {
 		return keys;
 	}
 
-	function tokenOfObject(value: Record<string, unknown>): string {
-		const keys = sortedKeys(value); // Records are unordered — normalize key order
+	function ordinalOf(edge: unknown): number {
+		let ord = ordinal_Map.get(edge);
+		if (ord === undefined) {
+			ord = nextOrdinal++;
+			ordinal_Map.set(edge, ord);
+		}
+		return ord;
+	}
+
+	function edgeOfObject(value: Record<string, unknown>): string {
+		const keys = sortedKeys(value);
 		const length = keys.length;
 
 		const copy: Record<string, unknown> = {};
-		const tokens = new Array(length);
+		let map = state.object_trie;
 		for (let i = 0; i < length; i++) {
 			const key = keys[i];
-			const valueToken = tokenOf(value[key]);
-			copy[key] = out; // propagate canonical child into the stored node
-			tokens[i] = stringToken(key) + ":" + valueToken;
+			map = step(map, key); // key level: raw property name
+			const edge = edgeOf(value[key]);
+			copy[key] = out;
+			map = step(map, edge); // value level
 		}
 
-		const structKey = "{" + tokens.join(",") + "}";
-		const entry = state.sum_node_Map.get(structKey);
+		const entry = map.get(LEAF) as LeafEntry | undefined;
 		if (entry) {
 			const node = entry.ref.deref();
 			if (node) {
@@ -140,21 +186,40 @@ export function createHaesh(options: CreateOptions = {}) {
 				return entry.token;
 			}
 		}
-		return storeNode(structKey, copy);
+		// miss: recompute edges from the canonical copy for the pruning path
+		const walkEdges = new Array(length * 2);
+		for (let i = 0; i < length; i++) {
+			const key = keys[i];
+			walkEdges[i * 2] = key;
+			walkEdges[i * 2 + 1] = edgeOf(copy[key]);
+		}
+		const { maps, edges } = capturePath(state.object_trie, walkEdges);
+		return storeLeaf(map, copy, maps, edges);
 	}
 
-	function tokenOfArray(value: unknown[]): string {
+	function edgeOfArray(value: unknown[]): string {
 		const length = value.length;
 		const copy = new Array(length);
-		const tokens = new Array(length);
-		for (let i = 0; i < length; i++) {
-			tokens[i] = tokenOf(value[i]);
-			copy[i] = out;
-		}
-		if (sortArrays && length > 1) tokens.sort();
 
-		const structKey = "[" + tokens.join(",") + "]";
-		const entry = state.sum_node_Map.get(structKey);
+		let map = state.array_trie;
+		let sortedEdges: unknown[] | null = null;
+		if (sortArrays && length > 1) {
+			const edges = new Array(length);
+			for (let i = 0; i < length; i++) {
+				edges[i] = edgeOf(value[i]);
+				copy[i] = out;
+			}
+			edges.sort((a, b) => ordinalOf(a) - ordinalOf(b));
+			for (let i = 0; i < length; i++) map = step(map, edges[i]);
+			sortedEdges = edges;
+		} else {
+			for (let i = 0; i < length; i++) {
+				map = step(map, edgeOf(value[i]));
+				copy[i] = out;
+			}
+		}
+
+		const entry = map.get(LEAF) as LeafEntry | undefined;
 		if (entry) {
 			const node = entry.ref.deref();
 			if (node) {
@@ -162,56 +227,49 @@ export function createHaesh(options: CreateOptions = {}) {
 				return entry.token;
 			}
 		}
-		return storeNode(structKey, copy);
+		// miss: recompute edges from the canonical copy for the pruning path
+		let walkEdges: unknown[];
+		if (sortedEdges) {
+			walkEdges = sortedEdges;
+		} else {
+			walkEdges = new Array(length);
+			for (let i = 0; i < length; i++) walkEdges[i] = edgeOf(copy[i]);
+		}
+		const { maps, edges } = capturePath(state.array_trie, walkEdges);
+		return storeLeaf(map, copy, maps, edges);
 	}
 
-	// Returns the structural token and writes the canonical value into `out`.
-	function tokenOf(value: unknown): string {
-		if (value === undefined) {
-			out = value;
-			return TOKEN_UNDEFINED;
-		}
-		if (value === null) {
-			out = value;
-			return TOKEN_NULL;
-		}
-		if (value === true) {
-			out = value;
-			return TOKEN_TRUE;
-		}
-		if (value === false) {
-			out = value;
-			return TOKEN_FALSE;
-		}
-
+	// Returns the edge key for this value and writes its canonical form to `out`.
+	function edgeOf(value: unknown): unknown {
 		switch (typeof value) {
 			case "string":
 				out = value;
 				return stringToken(value);
-			case "number":
-				out = value;
-				return "n" + value;
-			case "bigint":
-				out = value;
-				return "B" + value;
 			case "function":
 				out = value;
 				return functionToken(value as Function);
 			case "object": {
-				// Identity fast path: already a canonical node from this instance.
+				if (value === null) {
+					out = value;
+					return value;
+				}
 				const known = state.node_token_Map.get(value as object);
 				if (known !== undefined) {
 					out = value;
 					return known;
 				}
-				const tag = TO_STRING.call(value);
-				if (tag === ARRAY_TAG) return tokenOfArray(value as unknown[]);
-				if (tag === OBJECT_TAG)
-					return tokenOfObject(value as Record<string, unknown>);
-				throw new TypeError(`haesh cannot hash ${tag}`);
+				if (IS_ARRAY(value)) return edgeOfArray(value as unknown[]);
+				const ctor = (value as object).constructor;
+				if (ctor === Object || ctor === undefined)
+					return edgeOfObject(value as Record<string, unknown>);
+				throw new TypeError(`haesh cannot hash ${TO_STRING.call(value)}`);
 			}
+			case "symbol":
+				throw new TypeError("haesh cannot hash symbol");
 			default:
-				throw new TypeError(`haesh cannot hash ${typeof value}`);
+				// number, bigint, boolean, undefined: raw, type-distinct Map keys
+				out = value;
+				return value;
 		}
 	}
 
@@ -230,15 +288,22 @@ export function createHaesh(options: CreateOptions = {}) {
 				`haesh expects an object or array, got ${typeof value}`
 			);
 		}
-		tokenOf(value);
+		const memo = state.input_node_Map.get(value);
+		if (memo !== undefined) return memo as ReadonlyDeep<T>;
+		edgeOf(value);
+		if (out !== value) state.input_node_Map.set(value, out as object);
 		return out as ReadonlyDeep<T>;
 	}
 
 	function destroy(): void {
 		state.string_id_Map.clear();
 		state.function_id_Map.clear();
+		state.object_trie.clear();
+		state.array_trie.clear();
 		state.sum_node_Map.clear();
 		state.node_token_Map = new WeakMap();
+		state.input_node_Map = new WeakMap();
+		ordinal_Map.clear();
 		nextNodeId = 0;
 	}
 
