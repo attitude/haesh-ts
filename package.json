@@ -46,6 +46,7 @@
 		"typescript": "^5"
 	},
 	"workspaces": [
-		"web"
+		"web",
+		"vite-plugin"
 	]
 }

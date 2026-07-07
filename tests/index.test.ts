@@ -89,6 +89,23 @@ test("primitive types via arrays", () => {
 	expect(æ([() => {}])).not.toBe(æ([() => ""]));
 });
 
+test("functions: source mode (default) matches same-source closures", () => {
+	const [æ] = createHaesh();
+	const make = (n: number) => () => n;
+	// same source, different captured value — equal in source mode
+	expect(æ([make(1)])).toBe(æ([make(2)]));
+});
+
+test("functions: identity mode matches by reference only", () => {
+	const [æ] = createHaesh({ functions: "identity" });
+	const make = (n: number) => () => n;
+	const fn = make(1);
+	expect(æ([fn])).toBe(æ([fn]));
+	// same source, different instance — NOT equal in identity mode
+	expect(æ([make(1)])).not.toBe(æ([make(1)]));
+	expect(æ({ on: fn, a: 1 })).toBe(æ({ a: 1, on: fn }));
+});
+
 test("null / undefined pass through and stay distinct", () => {
 	const [æ] = createHaesh();
 	expect(æ(null)).toBe(null);

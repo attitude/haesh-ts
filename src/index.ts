@@ -30,6 +30,14 @@ const IS_ARRAY = Array.isArray;
 export interface CreateOptions {
 	freeze?: boolean;
 	sortArrays?: boolean;
+	/**
+	 * How functions are matched.
+	 * - "source" (default): by their source text — two closures with the same
+	 *   source are equal even if they captured different values.
+	 * - "identity": by reference — each function instance is distinct. Use this
+	 *   when hashed data may contain closures (e.g. React props).
+	 */
+	functions?: "source" | "identity";
 	ref?: (state: State) => void;
 }
 
@@ -54,6 +62,7 @@ export interface State {
 export function createHaesh(options: CreateOptions = {}) {
 	const freeze = options.freeze ?? false;
 	const sortArrays = options.sortArrays ?? false;
+	const functionsMode = options.functions ?? "source";
 
 	const state: State = {
 		string_id_Map: new Map(),
@@ -100,7 +109,20 @@ export function createHaesh(options: CreateOptions = {}) {
 		return token;
 	}
 
+	// identity mode: one token per function instance, WeakMap so functions
+	// are never pinned; trie edges under dead tokens are pruned by the registry
+	let nextFunctionId = 0;
+	let function_instance_Map = new WeakMap<Function, string>();
+
 	function functionToken(value: Function): string {
+		if (functionsMode === "identity") {
+			let token = function_instance_Map.get(value);
+			if (token === undefined) {
+				token = "f" + nextFunctionId++;
+				function_instance_Map.set(value, token);
+			}
+			return token;
+		}
 		const source = value.toString();
 		let token = state.function_id_Map.get(source);
 		if (token === undefined) {
@@ -303,8 +325,10 @@ export function createHaesh(options: CreateOptions = {}) {
 		state.sum_node_Map.clear();
 		state.node_token_Map = new WeakMap();
 		state.input_node_Map = new WeakMap();
+		function_instance_Map = new WeakMap();
 		ordinal_Map.clear();
 		nextNodeId = 0;
+		nextFunctionId = 0;
 	}
 
 	return [haesh, destroy] as const;

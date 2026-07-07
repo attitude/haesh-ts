@@ -8,7 +8,7 @@ A tiny library for stable object and array references — Records and Tuples wit
 - **Records** (objects) are unordered: `æ({ a: 1, b: 2 }) === æ({ b: 2, a: 1 })`
 - **Tuples** (arrays) are ordered: `æ([1, 2, 3]) !== æ([3, 2, 1])`
 - Nested values are canonicalized automatically and shared: `æ({ a: { b: 1 } }).a === æ({ b: 1 })`
-- Functions are allowed as values, matched by their source text
+- Functions are allowed as values, matched by their source text (or by reference with `functions: "identity"`)
 - Memory is reclaimed automatically: canonical values are held via `WeakRef` and dropped once nothing references them — no timers, no manual cleanup needed
 - Structural lookup is a trie of Maps — no string key is built or hashed per value, and re-hashing the same input instance (an unchanged props object) is a single `WeakMap` lookup
 
@@ -38,6 +38,10 @@ const [æ, destroy] = createHaesh({
 	freeze: false,
 	// Treat arrays as unordered multisets instead of ordered Tuples.
 	sortArrays: false, // default: false
+	// Match functions by "source" text (default) or by "identity" (reference).
+	// Use "identity" when hashed data may contain closures — same-source
+	// closures can capture different values and must not compare equal.
+	functions: "source",
 	// Optional reference to the internal state (tests, debugging)
 	ref: (state) => {},
 });
