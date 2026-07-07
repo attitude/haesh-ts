@@ -105,11 +105,14 @@ function sink(v: unknown): void {
 const SAMPLES = 30;
 const WARMUP = 5;
 
+type Result = { name: string; med: number; p95: number };
+const results: Result[] = [];
+
 function bench(
 	name: string,
 	opCount: number,
 	makeSample: () => () => void // returns the timed closure for one sample
-): void {
+): Result {
 	const perOp: number[] = [];
 	for (let s = 0; s < WARMUP + SAMPLES; s++) {
 		const run = makeSample();
@@ -124,6 +127,9 @@ function bench(
 	console.log(
 		`  ${name.padEnd(34)} ${med.toFixed(1).padStart(9)} ns/op   (p95 ${p95.toFixed(1)} ns)`
 	);
+	const result = { name, med, p95 };
+	results.push(result);
+	return result;
 }
 
 // --- dataset ----------------------------------------------------------------
@@ -222,18 +228,41 @@ bench("structuredClone (copy only)", N, () => {
 	};
 });
 
-console.log("\nfreeze cost  (what opt-out saves, per shallow object)");
+console.log("\ncreation baselines  (what building the input costs, no haesh at all)");
 const flat = dataset.map((d) => ({ ...d }));
-bench("Object.freeze({...})", N, () => {
+const flatArrays = dataset.map((d) => Object.values(d));
+const bareObject = bench("bare object {...}", N, () => {
+	return () => {
+		for (let i = 0; i < N; i++) sink({ ...flat[i] });
+	};
+});
+bench("bare array [...]", N, () => {
+	return () => {
+		for (let i = 0; i < N; i++) sink([...flatArrays[i]]);
+	};
+});
+bench("frozen object Object.freeze({...})", N, () => {
 	const pool = flat.map((d) => ({ ...d }));
 	return () => {
 		for (let i = 0; i < N; i++) sink(Object.freeze(pool[i]));
 	};
 });
-bench("no freeze ({...})", N, () => {
+bench("deep build (fresh full tree)", N, () => {
 	return () => {
-		for (let i = 0; i < N; i++) sink({ ...flat[i] });
+		for (let i = 0; i < N; i++) sink(clone(dataset[i]));
 	};
 });
+
+console.log("\n========== summary  (slowdown vs bare object creation) ==========");
+console.log(
+	`  ${"scenario".padEnd(34)} ${"ns/op".padStart(9)} ${"ops/sec".padStart(13)} ${"slowdown".padStart(9)}`
+);
+for (const r of results) {
+	const opsPerSec = Math.round(1e9 / r.med);
+	const slowdown = r.med / bareObject.med;
+	console.log(
+		`  ${r.name.padEnd(34)} ${r.med.toFixed(1).padStart(9)} ${opsPerSec.toLocaleString("en-US").padStart(13)} ${(slowdown.toFixed(1) + "x").padStart(9)}`
+	);
+}
 
 console.log(`\n(sink=${SINK})`);

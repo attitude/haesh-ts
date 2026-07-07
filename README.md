@@ -53,17 +53,22 @@ Clears all internal state. Usable directly as a React `useEffect` cleanup. Usual
 
 ## Performance
 
-Numbers from `bun run benchmark.honest.ts` (Bun, Apple Silicon, medians over a mixed ~70k-node dataset):
+Numbers from `bun run benchmark.honest.ts` (Bun, Apple Silicon, mixed ~70k-node dataset; each value is the median across 5 runs). Slowdown is relative to creating a bare shallow object — the cheapest thing you could do instead. Rows marked `æ` are haesh; the rest are baselines, sorted by cost.
 
-| scenario | time | operations/sec |
-| --- | --- | --- |
-| warm hit, same input instance re-hashed (unchanged props object) | ~38 ns | ~26,000,000 |
-| warm hit, canonical value (identity) | ~48 ns | ~21,000,000 |
-| warm hit, shallow-fresh object with canonical children — the typical re-render | ~630 ns | ~1,600,000 |
-| warm hit, fully fresh deep tree (every node rebuilt) | ~4,400 ns | ~230,000 |
-| cold miss (first time a structure is seen) | ~12,000 ns | ~83,000 |
+| scenario | time | operations/sec | slowdown |
+| --- | --- | --- | --- |
+| bare object creation `{ ...obj }` | ~18 ns | ~57,000,000 | 1x |
+| bare array creation `[...arr]` | ~19 ns | ~53,000,000 | ~1x |
+| `æ` warm hit, same input instance re-hashed (unchanged props object) | ~37 ns | ~27,000,000 | ~2.1x |
+| frozen object `Object.freeze({ ...obj })` | ~38 ns | ~26,000,000 | ~2.2x |
+| `æ` warm hit, canonical value (identity) | ~49 ns | ~20,000,000 | ~2.8x |
+| `æ` warm hit, shallow-fresh object with canonical children — the typical re-render | ~630 ns | ~1,600,000 | ~36x |
+| building a fresh deep tree (per record) | ~760 ns | ~1,300,000 | ~43x |
+| deep-equal check (what `useMemo` comparison costs) | ~780 ns | ~1,300,000 | ~44x |
+| `æ` warm hit, fully fresh deep tree (every node rebuilt) | ~4,200 ns | ~240,000 | ~237x |
+| `æ` cold miss (first time a structure is seen) | ~11,300 ns | ~88,000 | ~640x |
 
-Re-hashing an unchanged input, or a shallow-fresh object whose children are already canonical, is cheaper than the deep-equal check it replaces (~800 ns on the same workload). Hashing a deep tree of entirely fresh objects every time is the slow path — structure updates to reuse canonical children (build bottom-up, or spread an already-canonical object).
+Reading the table: re-hashing an unchanged input costs about the same as `Object.freeze` on a bare object (~2x bare creation), and hashing a shallow-fresh object with canonical children (~630 ns) is cheaper than the deep-equal check it replaces (~780 ns) — and even slightly cheaper than building the fresh deep tree you'd be comparing (~760 ns). Hashing a deep tree of entirely fresh objects every time is the slow path — it costs about 5.5x the tree's own construction — so structure updates to reuse canonical children (build bottom-up, or spread an already-canonical object).
 
 One memory note: a canonical value stays alive at least as long as any input instance it was derived from — dropping all references to both frees it automatically.
 
