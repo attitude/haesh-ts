@@ -9,7 +9,7 @@ import type { ReadonlyDeep } from "type-fest";
 //   numbers, bigints, booleans, null, undefined  -> raw values (type-distinct
 //                                                   under SameValueZero)
 //   strings   -> interned "s<id>"   (namespaced so they cannot collide with)
-//   functions -> interned "f<id>"   (child tokens below)
+//   functions -> "f<id>" per function instance (matched by instance)
 //   objects   -> canonical token "#<id>" (a string, NOT the object itself —
 //                object edge keys would strongly pin children and break GC)
 //
@@ -30,14 +30,6 @@ const IS_ARRAY = Array.isArray;
 export interface CreateOptions {
 	freeze?: boolean;
 	sortArrays?: boolean;
-	/**
-	 * How functions are matched.
-	 * - "source" (default): by their source text — two closures with the same
-	 *   source are equal even if they captured different values.
-	 * - "identity": by reference — each function instance is distinct. Use this
-	 *   when hashed data may contain closures (e.g. React props).
-	 */
-	functions?: "source" | "identity";
 	ref?: (state: State) => void;
 }
 
@@ -56,7 +48,6 @@ interface StringTokens {
 
 export interface State {
 	string_id_Map: Map<string, string>;
-	function_id_Map: Map<string, string>;
 	object_trie: Trie;
 	array_trie: Trie;
 	/** token -> leaf, for observability + GC accounting (mirrors leaves) */
@@ -68,11 +59,9 @@ export interface State {
 export function createHaesh(options: CreateOptions = {}) {
 	const freeze = options.freeze ?? false;
 	const sortArrays = options.sortArrays ?? false;
-	const functionsMode = options.functions ?? "source";
 
 	const state: State = {
 		string_id_Map: new Map(),
-		function_id_Map: new Map(),
 		object_trie: new Map(),
 		array_trie: new Map(),
 		sum_node_Map: new Map(),
@@ -143,25 +132,15 @@ export function createHaesh(options: CreateOptions = {}) {
 		owner.ids.delete(value);
 	}
 
-	// identity mode: one token per function instance, WeakMap so functions
-	// are never pinned; trie edges under dead tokens are pruned by the registry
+	// WeakMap so functions are never pinned; trie edges under dead tokens are pruned by the registry
 	let nextFunctionId = 0;
 	let function_instance_Map = new WeakMap<Function, string>();
 
 	function functionToken(value: Function): string {
-		if (functionsMode === "identity") {
-			let token = function_instance_Map.get(value);
-			if (token === undefined) {
-				token = "f" + nextFunctionId++;
-				function_instance_Map.set(value, token);
-			}
-			return token;
-		}
-		const source = value.toString();
-		let token = state.function_id_Map.get(source);
+		let token = function_instance_Map.get(value);
 		if (token === undefined) {
-			token = "f" + state.function_id_Map.size;
-			state.function_id_Map.set(source, token);
+			token = "f" + nextFunctionId++;
+			function_instance_Map.set(value, token);
 		}
 		return token;
 	}
@@ -390,7 +369,6 @@ export function createHaesh(options: CreateOptions = {}) {
 	function destroy(): void {
 		state.string_id_Map = new Map();
 		strings = { ids: state.string_id_Map, counts: new Map() };
-		state.function_id_Map.clear();
 		state.object_trie = new Map();
 		state.array_trie = new Map();
 		state.sum_node_Map = new Map();

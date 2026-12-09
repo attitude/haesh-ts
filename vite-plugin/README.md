@@ -51,7 +51,7 @@ export const App = __haeshMemo(function App(props) { return <div/>; });
 
 Safety decisions:
 
-- **Functions match by reference, never by source.** haesh normally matches functions by source text, but two closures with the same source can capture different values — treating them as equal would skip renders that must happen (stale-closure bugs). The runtime uses `createHaesh({ functions: "identity" })`, so an inline `onClick={() => ...}` re-renders exactly like vanilla `React.memo` would.
+- **Functions match by reference, never by source.** haesh matches functions by instance only, because two closures with the same source can capture different values — treating them as equal would skip renders that must happen (stale-closure bugs). The runtime uses `createHaesh()`, so an inline `onClick={() => ...}` re-renders exactly like vanilla `React.memo` would.
 - **Unhashable values mean "not equal".** React elements (`children`), class instances, symbols — haesh throws on these; the comparator catches and re-renders. Same-reference values still short-circuit via `Object.is`, so canonical or hoisted children keep memoizing.
 
 ### 2. "Brute force": React Compiler behavior without the analysis

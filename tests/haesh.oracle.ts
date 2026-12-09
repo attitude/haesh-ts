@@ -63,9 +63,9 @@ different being treated as one.
 Laws approved by Martin Adamko (GitHub attitude), 2026-12-09, each checked on
 its own histories where noted. Freeze: with freeze: true every value æ
 returns is frozen, nested values included; with freeze omitted or false none
-is (README.md:35-38). Functions: with functions: "identity", data that differ
+is (README.md:35-38). Functions: functions are matched by instance, so data that differ
 only in which function instance they hold get different references
-(README.md:11, 41-45); its histories hash closures of one factory, so they
+(README.md:11); its histories hash closures of one factory, so they
 share one source text. Input validation: a top-level null or undefined comes
 back as is, and any other top-level input that is not a record or a tuple
 throws a TypeError (README.md:54); a null-prototype object is a record. ref
@@ -99,8 +99,8 @@ exceptions while it runs and the no-throw law rejects them. It never keeps a
 dropped result, and its own FinalizationRegistry records which results were
 collected, so a pass shows that collection happened.
 
-Limits: functions as values are generated only in the identity-mode
-histories; source mode is not covered. Keys named like
+Limits: functions as values are generated only in the function
+histories. Keys named like
 Object.prototype members and symbol keys are not generated; keys are plain
 letters. -0 is not generated. Inputs mutated after hashing are not covered.
 The result of æ(c) for a c from before destroy() is checked only for being a
@@ -598,7 +598,6 @@ interface StateObservation {
 	object_trie: number;
 	array_trie: number;
 	string_id_Map: number;
-	function_id_Map: number;
 }
 
 function sizesOf(state: State): StateObservation {
@@ -607,7 +606,6 @@ function sizesOf(state: State): StateObservation {
 		object_trie: state.object_trie.size,
 		array_trie: state.array_trie.size,
 		string_id_Map: state.string_id_Map.size,
-		function_id_Map: state.function_id_Map.size,
 	};
 }
 
@@ -1631,7 +1629,7 @@ oracleProperty({
 			"For every record or tuple made of records, tuples, strings, numbers, bigints, booleans, null and undefined, æ returns without throwing, also for æ(æ(d)) and nested parts, and no cleanup callback of the instance throws asynchronously.",
 		authority: "README.md:54 (accepted value types). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
 		limits:
-			"Functions are not generated, so source-mode errors for sourceless functions are not covered. No -0, prototype-named or symbol keys.",
+			"Functions are not generated. No -0, prototype-named or symbol keys.",
 	},
 	histories,
 	check: checkNoThrow,
@@ -1753,7 +1751,7 @@ function checkStateEmpty(plan: Plan, trace: ReadonlyArray<Observation>): Verdict
 			"state",
 			`after every result was dropped and collected, the state still holds entries in ${left.map(([name]) => name).join(", ")}`,
 			L10,
-			{ actual: sizes, expected: { sum_node_Map: 0, object_trie: 0, array_trie: 0, string_id_Map: 0, function_id_Map: 0 } },
+			{ actual: sizes, expected: { sum_node_Map: 0, object_trie: 0, array_trie: 0, string_id_Map: 0 } },
 		);
 	}
 	return pass;
@@ -1766,7 +1764,7 @@ oracleProperty({
 	id: "haesh-ref-state-empties",
 	law: {
 		statement:
-			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, string_id_Map and function_id_Map are empty.",
+			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, and string_id_Map are empty.",
 		authority:
 			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:47-48 (ref) and README.md:58 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
@@ -1789,11 +1787,11 @@ oracleProperty({
 	],
 });
 
-// ---------------------------------------------------------------- functions (identity mode)
+// ---------------------------------------------------------------- functions
 
 // Each history hashes data that holds one function instance in the same
 // place. Every instance comes from one factory, so all share one source text
-// and differ only by identity: the case where source matching would merge
+// and differ only by identity: the case where matching by source would merge
 // closures that captured different values. Every result is held.
 type Wrap = "record" | "tuple" | "nested";
 
@@ -1858,7 +1856,7 @@ function functionData(hash: FunctionHash, fn: Function): ObjectValue | ArrayValu
 }
 
 function functionDriver(history: FunctionHistory, observe: (checkpoint: string, value: unknown) => void): void {
-	const [æ] = createHaesh({ functions: "identity" });
+	const [æ] = createHaesh();
 	const instances = [makeCallback(), makeCallback(), makeCallback(), makeCallback()];
 	const held: Array<unknown> = [];
 	history.hashes.forEach((hash, step) => {
@@ -1876,7 +1874,7 @@ function functionDriver(history: FunctionHistory, observe: (checkpoint: string, 
 	});
 }
 
-const L8 = "different function instances, different references";
+const L8 = "functions are matched by instance";
 
 function checkFunctionIdentity(
 	history: FunctionHistory,
@@ -1887,7 +1885,7 @@ function checkFunctionIdentity(
 		if (observation.checkpoint !== "hash") continue;
 		const hash = observation.value as FunctionObservation;
 		if (hash.error !== undefined) {
-			return violation("hash", `æ threw on a function value in identity mode at step ${hash.step}`, L8, {
+			return violation("hash", `æ threw on a function value at step ${hash.step}`, L8, {
 				actual: hash.error,
 				expected: "a reference",
 			});
@@ -1912,11 +1910,11 @@ oracleProperty({
 	id: "haesh-function-identity",
 	law: {
 		statement:
-			'With functions: "identity", for every two data that differ only in which function instance they hold, æ returns different references.',
+			'For every two data that differ only in which function instance they hold, æ returns different references.',
 		authority:
-			'README.md:11 and README.md:41-44 ("Use identity when hashed data may contain closures — same-source closures can capture different values and must not compare equal"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:11 and README.md:41-43 (functions are matched by instance; same-source closures can capture different values and must not compare equal). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
-			'Source mode is not covered: it may be removed. Instances all come from one factory, so all share one source text. Every result is held; no gc or destroy().',
+			'Instances all come from one factory, so all share one source text. Every result is held; no gc or destroy().',
 	},
 	histories: {
 		arbitrary: fc.record({ hashes: fc.array(functionHash, { minLength: 1, maxLength: 6 }) }),
@@ -2068,7 +2066,7 @@ function inputModel(history: InputHistory): InputOutcome {
 }
 
 function inputDriver(history: InputHistory, observe: (checkpoint: string, value: unknown) => void): void {
-	const [æ] = createHaesh({ functions: "identity" });
+	const [æ] = createHaesh();
 	const input = inputOf(history.kind);
 	try {
 		const result: unknown = æ(input as ObjectValue);
@@ -2100,7 +2098,7 @@ oracleProperty({
 		authority:
 			'README.md:54 ("null and undefined pass through. Anything else throws a TypeError"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
-			"Top-level inputs only, one call per fresh instance, with functions: \"identity\". Array subclasses and proxies are not covered.",
+			"Top-level inputs only, one call per fresh instance, Array subclasses and proxies are not covered.",
 	},
 	histories: INPUT_KINDS.map((kind): InputHistory => ({ kind })),
 	label: (history) => history.kind,
@@ -2188,7 +2186,7 @@ interface OrderObservation {
 }
 
 function orderDriver(history: OrderHistory, observe: (checkpoint: string, value: unknown) => void): void {
-	const options: CreateOptions = { functions: "identity" };
+	const options: CreateOptions = {};
 	if (history.sortArrays !== undefined) options.sortArrays = history.sortArrays;
 	const [æ] = createHaesh(options);
 	const held: Array<unknown> = [];
