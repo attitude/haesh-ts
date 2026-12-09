@@ -142,3 +142,80 @@ test("destroy clears state", () => {
 	expect(state!.sum_node_Map.size).toBe(0);
 	expect(state!.string_id_Map.size).toBe(0);
 });
+
+test("leaf keys a Date by valueOf and keeps the first instance", () => {
+	const [æ] = createHaesh({ leaf: (value: Date | Function) => (value instanceof Date ? value.valueOf() : value) });
+	const first = new Date(0);
+	const a = æ({ at: first });
+	expect(æ({ at: new Date(0) })).toBe(a);
+	expect(æ({ at: new Date(0), b: 1 }).at).toBe(first);
+	expect(æ({ at: new Date(1) })).not.toBe(a);
+	expect(æ({ at: 0 })).not.toBe(a);
+	expect(Object.isFrozen(first)).toBe(false);
+	const other = new Date(0);
+	expect(æ({ at: other })).toBe(a);
+	other.setTime(5);
+	expect(æ({ at: other })).not.toBe(a);
+});
+
+test("the leaf parameter type sets what æ accepts", () => {
+	const [dated] = createHaesh({ leaf: (value: Date | Function) => (value instanceof Date ? value.valueOf() : value) });
+	expect(() => dated({ at: new Date(0), f: () => 1 })).not.toThrow();
+	// @ts-expect-error
+	expect(dated({ m: new Map() })).toBeDefined();
+	const [plain] = createHaesh();
+	// @ts-expect-error
+	expect(() => plain({ at: new Date(0) })).toThrow(TypeError);
+	const [unannotated] = createHaesh({ leaf: (value) => value });
+	// @ts-expect-error
+	expect(unannotated({ at: new Date(0) })).toBeDefined();
+});
+
+test("the leaf return type rejects what æ throws on", () => {
+	// @ts-expect-error
+	const [toNull] = createHaesh({ leaf: (_value: Date) => null });
+	expect(() => toNull({ at: new Date(0) })).toThrow(TypeError);
+	// @ts-expect-error
+	const [toRecord] = createHaesh({ leaf: (value: Date) => ({ time: value.getTime() }) });
+	expect(() => toRecord({ at: new Date(0) })).toThrow(TypeError);
+});
+
+test("a throwing leaf propagates and leaves no state behind", () => {
+	let state: State | undefined;
+	const refused = new Error("refused");
+	const [æ] = createHaesh({
+		leaf: (_value: Date | Function) => {
+			throw refused;
+		},
+		ref: (s) => (state = s),
+	});
+	expect(() => æ({ a: { b: "x" }, c: new Date(0) })).toThrow(refused);
+	expect(state!.sum_node_Map.size).toBe(0);
+	expect(state!.string_id_Map.size).toBe(0);
+	expect(state!.object_trie.size).toBe(0);
+	// @ts-expect-error
+	expect(() => æ(new Date(0))).toThrow(TypeError);
+});
+
+test("æ throws when a leaf hook or a getter calls it during a walk", () => {
+	let state: State | undefined;
+	const [æ] = createHaesh({
+		leaf: (value: Date | Function) => {
+			æ({ inner: 1 });
+			return value;
+		},
+		ref: (s) => (state = s),
+	});
+	expect(() => æ({ a: "x", d: new Date(1) })).toThrow(TypeError);
+	const input = {
+		get a() {
+			return æ({ inner: 1 });
+		},
+	};
+	expect(() => æ(input)).toThrow(TypeError);
+	expect(state!.sum_node_Map.size).toBe(0);
+	expect(state!.string_id_Map.size).toBe(0);
+	expect(state!.leaf_key_Map.size).toBe(0);
+	expect(state!.object_trie.size).toBe(0);
+	expect(æ({ inner: 1 })).toEqual({ inner: 1 });
+});

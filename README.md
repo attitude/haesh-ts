@@ -38,16 +38,40 @@ const [æ, destroy] = createHaesh({
 	freeze: false,
 	// Treat arrays as unordered multisets instead of ordered Tuples.
 	sortArrays: false, // default: false
+	// Key nested objects that are not plain records or arrays (see below).
+	leaf: (value) => value,
 	// Optional reference to the internal state (tests, debugging)
 	ref: (state) => {},
 });
 ```
 
+#### `leaf`
+
+`leaf(value)` is called for each nested object that is not a plain record (prototype `Object.prototype` or `null`) or an array, functions included. Primitives never reach it, and a top-level value that is not a record or an array still throws a `TypeError`. Its return value decides how the leaf is matched:
+
+- **the value itself**: matched by instance, so two different instances never match.
+- **a string, number, bigint or boolean**: matched by that key. Equal keys match, and the canonical value holds the first instance seen for the key while any result holds it. A key never matches a primitive leaf: a `Date` keyed `0` is not the number `0` or the string `"0"`.
+- **anything else**: `æ` throws a `TypeError`. If `leaf` throws, `æ` throws that error. In both cases nothing the call started is kept.
+
+The default returns functions themselves and throws a `TypeError` for every other object. A custom `leaf` replaces it, so return functions yourself if your data holds them. The type of its parameter sets which objects `æ` accepts:
+
+```ts
+const [æ] = createHaesh({
+	leaf: (value: Date | Function) => (value instanceof Date ? value.valueOf() : value),
+});
+
+const a = æ({ at: new Date(0) });
+æ({ at: new Date(0) }) === a; // true
+æ({ at: new Date(0) }).at === a.at; // true: the first Date seen
+```
+
+Leaves are kept as they are: never copied or frozen. A key must not change while the value is in use: calling `setTime` on a `Date` that haesh holds breaks matching.
+
 ### `æ(value)`
 
-haesh copies records and tuples by structure and compares leaves with `===`. Leaves are strings, numbers, bigints, booleans, `null`, `undefined` and functions, so two function instances are never equal even with the same source. An inline callback is a new instance on every render, so a props object holding one gets a new canonical record each render; use stable callbacks (for example `useCallback`) to memoize.
+haesh copies records and tuples by structure and compares leaves with `===`. Leaves are strings, numbers, bigints, booleans, `null`, `undefined` and functions, so two function instances are never equal even with the same source. Other objects are leaves when the `leaf` option keys them, and then compare by the key it returns. An inline callback is a new instance on every render, so a props object holding one gets a new canonical record each render; use stable callbacks (for example `useCallback`) to memoize.
 
-Returns the canonical reference for `value`, typed `ReadonlyDeep<T>`. Accepts objects and arrays (nested values may also be strings, numbers, bigints, booleans, `null`, `undefined`, and functions). `null` and `undefined` pass through. Anything else throws a `TypeError`.
+Returns the canonical reference for `value`, typed `ReadonlyDeep<T>`. Calling `æ` while it hashes a value, from a `leaf` hook or a getter on the input, throws a `TypeError`. Accepts objects and arrays (nested values may also be strings, numbers, bigints, booleans, `null`, `undefined`, and functions). `null` and `undefined` pass through. Anything else throws a `TypeError`.
 
 ### `destroy()`
 
