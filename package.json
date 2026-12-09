@@ -34,7 +34,10 @@
 		"dev": "cd web && bun dev",
 		"docs": "cd web && bun docs",
 		"test": "bun test",
-		"test:watch": "bun test --watch"
+		"typecheck": "tsc --noEmit -p tsconfig.check.json",
+		"test:watch": "bun test --watch",
+		"test:oracle": "vitest run",
+		"test:gaps": "oracle-gaps --package . --source src/index.ts --seed 20261209 --pool forks"
 	},
 	"devDependencies": {
 		"@tanstack/oracles": "^0.0.4",
