@@ -48,6 +48,12 @@ interface LeafEntry {
 
 type Trie = Map<unknown, unknown>; // edges -> Trie, plus [LEAF] -> LeafEntry
 
+/** String tokens of one destroy() epoch: `ids` is the exposed string_id_Map, `counts` how many stored nodes hold each string. */
+interface StringTokens {
+	ids: Map<string, string>;
+	counts: Map<string, number>;
+}
+
 export interface State {
 	string_id_Map: Map<string, string>;
 	function_id_Map: Map<string, string>;
@@ -88,26 +94,53 @@ export function createHaesh(options: CreateOptions = {}) {
 		maps: Trie[]; // maps[0] is the trie root, maps[maps.length-1] holds LEAF
 		edges: unknown[]; // edges[i] connects maps[i] -> maps[i+1]
 		sums: Map<string, LeafEntry>;
-	}>(({ token, maps, edges, sums }) => {
+		strings: StringTokens;
+		held: string[];
+	}>(({ token, maps, edges, sums, strings, held }) => {
+		for (const value of held) releaseString(strings, value);
 		const leaf = maps[maps.length - 1];
 		const entry = leaf.get(LEAF) as LeafEntry | undefined;
 		if (entry && entry.ref.deref() === undefined) {
 			leaf.delete(LEAF);
-			sums.delete(token);
 			for (let i = maps.length - 1; i > 0; i--) {
 				if (maps[i].size !== 0) break;
 				maps[i - 1].delete(edges[i - 1]);
 			}
 		}
+		sums.delete(token);
 	});
+
+	let nextStringId = 0;
+	let strings: StringTokens = { ids: state.string_id_Map, counts: new Map() };
 
 	function stringToken(value: string): string {
 		let token = state.string_id_Map.get(value);
 		if (token === undefined) {
-			token = "s" + state.string_id_Map.size;
+			token = "s" + nextStringId++;
 			state.string_id_Map.set(value, token);
+			createdStrings.push(value);
 		}
 		return token;
+	}
+
+	function holdStrings(copy: object): string[] {
+		const held: string[] = [];
+		for (const value of Object.values(copy)) {
+			if (typeof value !== "string") continue;
+			held.push(value);
+			strings.counts.set(value, (strings.counts.get(value) ?? 0) + 1);
+		}
+		return held;
+	}
+
+	function releaseString(owner: StringTokens, value: string): void {
+		const count = (owner.counts.get(value) ?? 0) - 1;
+		if (count > 0) {
+			owner.counts.set(value, count);
+			return;
+		}
+		owner.counts.delete(value);
+		owner.ids.delete(value);
 	}
 
 	// identity mode: one token per function instance, WeakMap so functions
@@ -133,11 +166,27 @@ export function createHaesh(options: CreateOptions = {}) {
 		return token;
 	}
 
+	const createdEdges: Array<[Trie, unknown]> = [];
+	const createdStrings: string[] = [];
+	const createdOrdinals: unknown[] = [];
+
+	function rollBackWalk(): void {
+		for (let i = createdEdges.length - 1; i >= 0; i--) {
+			const [map, edge] = createdEdges[i];
+			if ((map.get(edge) as Trie).size === 0) map.delete(edge);
+		}
+		for (const value of createdStrings) {
+			if (!strings.counts.has(value)) state.string_id_Map.delete(value);
+		}
+		for (const edge of createdOrdinals) ordinal_Map.delete(edge);
+	}
+
 	function step(map: Trie, edge: unknown): Trie {
 		let next = map.get(edge) as Trie | undefined;
 		if (next === undefined) {
 			next = new Map();
 			map.set(edge, next);
+			createdEdges.push([map, edge]);
 		}
 		return next;
 	}
@@ -149,7 +198,14 @@ export function createHaesh(options: CreateOptions = {}) {
 		leaf.set(LEAF, entry);
 		state.sum_node_Map.set(token, entry);
 		state.node_token_Map.set(node, token);
-		registry.register(node, { token, maps, edges, sums: state.sum_node_Map });
+		registry.register(node, {
+			token,
+			maps,
+			edges,
+			sums: state.sum_node_Map,
+			strings,
+			held: holdStrings(copy),
+		});
 		out = node;
 		return token;
 	}
@@ -183,6 +239,7 @@ export function createHaesh(options: CreateOptions = {}) {
 		if (ord === undefined) {
 			ord = nextOrdinal++;
 			ordinal_Map.set(edge, ord);
+			createdOrdinals.push(edge);
 		}
 		return ord;
 	}
@@ -313,13 +370,26 @@ export function createHaesh(options: CreateOptions = {}) {
 		}
 		const memo = state.input_node_Map.get(value);
 		if (memo !== undefined) return memo as ReadonlyDeep<T>;
-		edgeOf(value);
-		if (out !== value) state.input_node_Map.set(value, out as object);
-		return out as ReadonlyDeep<T>;
+		let node: object;
+		try {
+			edgeOf(value);
+			node = out as object;
+		} catch (error) {
+			rollBackWalk();
+			throw error;
+		} finally {
+			out = undefined;
+			createdEdges.length = 0;
+			createdStrings.length = 0;
+			createdOrdinals.length = 0;
+		}
+		if (node !== value) state.input_node_Map.set(value, node);
+		return node as ReadonlyDeep<T>;
 	}
 
 	function destroy(): void {
-		state.string_id_Map.clear();
+		state.string_id_Map = new Map();
+		strings = { ids: state.string_id_Map, counts: new Map() };
 		state.function_id_Map.clear();
 		state.object_trie = new Map();
 		state.array_trie = new Map();
