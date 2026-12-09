@@ -40,7 +40,7 @@
 		"test:gaps": "oracle-gaps --package . --source src/index.ts --seed 20261209 --pool forks"
 	},
 	"devDependencies": {
-		"@tanstack/oracles": "^0.0.4",
+		"@tanstack/oracles": "^0.0.5",
 		"@types/bun": "latest",
 		"dequal": "^2.0.3",
 		"fast-check": "^4",
