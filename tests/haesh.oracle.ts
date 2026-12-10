@@ -1,0 +1,2325 @@
+/*
+This oracle owns the promise that one `createHaesh` instance gives one stable
+canonical reference per structural value, checked on each reference `æ`
+returns across hashes, drops, garbage collection and `destroy()`. It owns
+`src/index.ts#createHaesh`.
+
+```ts
+const [æ, destroy] = createHaesh({ sortArrays, freeze, ref })
+æ({ a: 1, b: 2 }) === æ({ b: 2, a: 1 }) // → true while the first result is held, also when both come after destroy()
+æ([1, 2]) !== æ([2, 1]) // → true; under sortArrays the same instance, in the order first seen
+Object.isFrozen(æ({ a: [1] }).a) // → true when freeze is true, false otherwise
+æ(null) === null; æ(new Date()) // → null passes through; TypeError
+æ({ a: [1] }) // → a value equal to { a: [1] }, and æ(æ(d)) === æ(d)
+æ({ a: { b: 1 } }).a === æ({ b: 1 }) // → true
+æ({ a: [1n, null, undefined, NaN, 'x'] }) // → returns, never throws
+const old = æ({ a: 1 }); destroy()
+æ({ a: 1 }) !== old; æ(old) !== old // → true: no reference from before destroy() comes back
+```
+
+Why can a held value lose its identity after a cleanup?
+
+```ts
+let old = æ({ a: 1 }); old = null
+destroy()
+const held = æ({ a: 1 })
+// the garbage collector frees the first { a: 1 }
+æ({ a: 1 }) === held // owed true
+```
+
+Three parts make this hard. The trie is the cache of nested Maps that a
+structural walk follows to a leaf, the canonical value. The registry is the
+FinalizationRegistry that prunes a leaf's path once its value is collected.
+destroy() is the cleanup that empties the trie. A value from before the
+cleanup can be collected after it, and its pruning must not touch paths that
+the instance built since. Decisions by Martin Adamko (GitHub attitude),
+2026-12-09: destroy() is a cleanup function that frees the memory; it does
+not destroy the instance, and the instance stays in use after it. A value B
+created after destroy() and held keeps its entry when the garbage collector
+frees a value A created before it. After destroy(), æ never returns a
+reference it returned before destroy().
+
+The laws, approved by Martin Adamko (GitHub attitude), 2026-12-09:
+same data, same reference: for every history on one instance and every
+datum d whose result c the caller still holds, with no destroy() since c was
+returned, æ(d′) === c for every fresh structurally equal d′ ("Call æ twice
+with structurally equal data and you get the same reference back").
+Different data, different reference: two structurally different data, both
+held, never share a reference (README "Tuples are ordered"). The canonical
+value equals its data, and æ(æ(d)) === æ(d). Nested values are shared:
+æ(d)[k] === æ(d[k]). No throw on records, tuples, strings, numbers, bigints,
+booleans, null and undefined, and no cleanup callback throws asynchronously.
+No reference from before destroy(): for every
+reference c returned before the last destroy(), no later æ call returns c,
+not even æ(c). Structural equality is: records by own key set
+in any order, tuples by position, and under sortArrays tuples as multisets
+(README "Treat arrays as unordered multisets"). So under sortArrays the
+canonical array keeps the order it was first seen in: the equality law
+compares it as a multiset, and the sharing law for a tuple parent asks only
+that æ(d[k]) is one of the canonical elements. A broken identity law shows
+as a memoized component that renders again, or as two values that look
+different being treated as one.
+
+Laws approved by Martin Adamko (GitHub attitude), 2026-12-09, each checked on
+its own histories where noted. Freeze: with freeze: true every value æ
+returns is frozen, nested values included; with freeze omitted or false none
+is (README.md:35-38). Functions: with functions: "identity", data that differ
+only in which function instance they hold get different references
+(README.md:11, 41-45); its histories hash closures of one factory, so they
+share one source text. Input validation: a top-level null or undefined comes
+back as is, and any other top-level input that is not a record or a tuple
+throws a TypeError (README.md:54); a null-prototype object is a record. ref
+state: once the caller has dropped every result and input and they are
+collected, the state that `ref` exposes holds no entries (README.md:12,
+47-48, 58); the driver drains each history and counts them. sortArrays
+order: under sortArrays two tuples with the same members are one instance,
+in the order first seen, nested occurrences included; without it a
+reordered tuple is a different instance (README.md:40); its histories hold
+every result, so first seen is never forgotten.
+
+The model keys each datum by a tagged structural string, so undefined and a
+missing key differ, and 1, "1", 1n and true differ; an omitted sortArrays is
+false. It walks the plan, tracks which hash results the caller holds and the
+destroy() epoch each was returned in, and predicts for every hash which held
+results it must equal and which it must not. Histories hash data from a small
+pool so equal data and shared trie paths are common; they drop results,
+collect garbage, call destroy(), pass a held result from before destroy() or
+a held input instance back to æ, and build some inputs around canonical
+children. A cycle hashes and drops a value, then collects it, with or without
+destroy(), and hashes equal data before and after its cleanup runs: a collect
+step calls gc() and goes on at once, so the trie still holds the dead leaf.
+Every hash rebuilds a fresh input with rotated key order (and rotated arrays
+under sortArrays), because æ answers a seen input instance from a memo before
+the trie runs. The driver observes for each hash which held results it is
+=== to, a copy of the canonical value, whether æ(c) === c, and whether each
+c[k] is æ(d[k]). A WeakMap from each returned reference to its first epoch
+tells whether a return is from before the last destroy(). Production's
+cleanup runs outside any æ call, so the driver takes the process's uncaught
+exceptions while it runs and the no-throw law rejects them. It never keeps a
+dropped result, and its own FinalizationRegistry records which results were
+collected, so a pass shows that collection happened.
+
+Limits: functions as values are generated only in the identity-mode
+histories; source mode is not covered. Keys named like
+Object.prototype members and symbol keys are not generated; keys are plain
+letters. -0 is not generated. Inputs mutated after hashing are not covered.
+The result of æ(c) for a c from before destroy() is checked only for being a
+new reference: no identity law is owed between it and later results. A
+repeated input instance is checked for equal data, no throw and no old
+reference, not for identity with held results: the identity law is stated
+for fresh data. Garbage collection is forced with gc() and short timeouts,
+so a value that the engine keeps alive is not collected in that history;
+production keeps its last result alive until the next æ call. The reach
+counts show how often collection happened.
+*/
+import fc from "fast-check";
+import { oracleProperty, pass, violation } from "@tanstack/oracles";
+import type { Observation, Verdict } from "@tanstack/oracles";
+import { createHaesh } from "../src/index.ts";
+import type { ArrayValue, CreateOptions, ObjectValue, State } from "../src/index.ts";
+
+// ---------------------------------------------------------------- histories
+
+type Leaf = string | number | bigint | boolean | null | undefined;
+type Key = "a" | "b" | "c";
+
+interface RecordShape {
+	kind: "record";
+	entries: Array<[Key, Shape]>;
+}
+
+interface TupleShape {
+	kind: "tuple";
+	items: Array<Shape>;
+}
+
+type Shape = Leaf | RecordShape | TupleShape;
+type TopShape = RecordShape | TupleShape;
+
+interface HashCommand {
+	kind: "hash";
+	item: number;
+	order: number;
+	/** Build the input around canonical children, the typical re-render (README.md:71). */
+	shallow: boolean;
+}
+
+interface DropCommand {
+	kind: "drop";
+	slot: number;
+}
+
+interface GcCommand {
+	kind: "gc";
+}
+
+/** gc() in a new job, with no wait after it: values are collected, cleanup callbacks have not run yet. */
+interface CollectCommand {
+	kind: "collect";
+}
+
+interface DestroyCommand {
+	kind: "destroy";
+}
+
+interface RehashCommand {
+	kind: "rehash";
+	slot: number;
+}
+
+/** Passes the same input instance of a held result to æ again (README.md:13). */
+interface RepeatCommand {
+	kind: "repeat";
+	slot: number;
+}
+
+/**
+ * Hash an item and drop the result, optionally destroy() and collect, hash
+ * equal data, gc, and hash equal data again: the lineup where a cleanup for
+ * a dropped value runs beside a newer equal value.
+ */
+interface CycleCommand {
+	kind: "cycle";
+	item: number;
+	destroy: boolean;
+	collect: boolean;
+}
+
+/**
+ * Hash an item with a Date added after its other entries, at the top level or
+ * inside its last nested record or tuple, so æ throws part way through the walk.
+ */
+interface InvalidCommand {
+	kind: "invalid";
+	item: number;
+	nested: boolean;
+}
+
+type Command =
+	| InvalidCommand
+	| HashCommand
+	| DropCommand
+	| GcCommand
+	| CollectCommand
+	| DestroyCommand
+	| RehashCommand
+	| RepeatCommand
+	| CycleCommand;
+
+interface History {
+	/** undefined omits the option, so the default applies (README.md:40). */
+	sortArrays: boolean | undefined;
+	/** undefined omits the option, so the default applies (README.md:35-38). */
+	freeze: boolean | undefined;
+	pool: Array<TopShape>;
+	commands: Array<Command>;
+}
+
+// A small leaf pool makes equal data and shared first trie edges common.
+// -0 is left out (a limit); NaN, Infinity, 1n, true and "" sit beside 0 and 1
+// so a type-confusing key would collide.
+const leaf = fc.constantFrom<Leaf>(
+	"x",
+	"y",
+	"",
+	0,
+	1,
+	0.5,
+	Number.NaN,
+	Number.POSITIVE_INFINITY,
+	1n,
+	true,
+	false,
+	null,
+	undefined,
+);
+const key = fc.constantFrom<Key>("a", "b", "c");
+
+function recordOf(value: fc.Arbitrary<Shape>): fc.Arbitrary<RecordShape> {
+	return fc.record({
+		kind: fc.constant("record" as const),
+		entries: fc.array(fc.tuple(key, value), { maxLength: 3 }),
+	});
+}
+
+function tupleOf(value: fc.Arbitrary<Shape>): fc.Arbitrary<TupleShape> {
+	return fc.record({
+		kind: fc.constant("tuple" as const),
+		items: fc.array(value, { maxLength: 3 }),
+	});
+}
+
+const inner: fc.Arbitrary<Shape> = fc.oneof(
+	{ arbitrary: leaf, weight: 3 },
+	{ arbitrary: recordOf(leaf), weight: 1 },
+	{ arbitrary: tupleOf(leaf), weight: 1 },
+);
+const top: fc.Arbitrary<TopShape> = fc.oneof(recordOf(inner), tupleOf(inner));
+
+const slot = fc.nat(3);
+
+const command: fc.Arbitrary<Command> = fc.oneof(
+	{
+		arbitrary: fc.record({
+			kind: fc.constant("hash" as const),
+			item: fc.nat(3),
+			order: fc.nat(2),
+			shallow: fc.boolean(),
+		}),
+		weight: 5,
+	},
+	{ arbitrary: fc.record({ kind: fc.constant("drop" as const), slot }), weight: 2 },
+	{
+		arbitrary: fc.record({ kind: fc.constant("invalid" as const), item: fc.nat(3), nested: fc.boolean() }),
+		weight: 1,
+	},
+	{ arbitrary: fc.record({ kind: fc.constant("gc" as const) }), weight: 1 },
+	{ arbitrary: fc.record({ kind: fc.constant("collect" as const) }), weight: 1 },
+	{ arbitrary: fc.record({ kind: fc.constant("destroy" as const) }), weight: 1 },
+	{ arbitrary: fc.record({ kind: fc.constant("rehash" as const), slot }), weight: 1 },
+	{ arbitrary: fc.record({ kind: fc.constant("repeat" as const), slot }), weight: 1 },
+	{
+		arbitrary: fc.record({
+			kind: fc.constant("cycle" as const),
+			item: fc.nat(3),
+			destroy: fc.boolean(),
+			collect: fc.boolean(),
+		}),
+		weight: 2,
+	},
+);
+
+const arbitrary: fc.Arbitrary<History> = fc.record({
+	sortArrays: fc.constantFrom(false, true, undefined),
+	freeze: fc.constantFrom(false, true, undefined),
+	pool: fc.array(top, { minLength: 1, maxLength: 4 }),
+	commands: fc.array(command, { maxLength: 8 }),
+});
+
+// ---------------------------------------------------------------- plan
+
+type Data = Leaf | DataRecord | DataTuple;
+interface DataRecord {
+	[key: string]: Data;
+}
+type DataTuple = Array<Data>;
+
+interface HashStep {
+	kind: "hash";
+	data: DataRecord | DataTuple;
+	order: number;
+	shallow: boolean;
+}
+
+interface DropStep {
+	kind: "drop";
+	target: number;
+}
+
+// Passes the held result of hash step `target`, returned before the last
+// destroy(), to æ as its input.
+interface RehashStep {
+	kind: "rehash";
+	target: number;
+}
+
+// Passes the input instance of held hash step `target` to æ again.
+interface RepeatStep {
+	kind: "repeat";
+	target: number;
+}
+
+interface InvalidStep {
+	kind: "invalid";
+	data: DataRecord | DataTuple;
+	nested: boolean;
+}
+
+type Step = InvalidStep | HashStep | DropStep | GcCommand | CollectCommand | DestroyCommand | RehashStep | RepeatStep;
+
+interface Plan {
+	sortArrays: boolean | undefined;
+	freeze: boolean | undefined;
+	steps: Array<Step>;
+}
+
+function dataOf(shape: Shape): Data {
+	if (typeof shape !== "object" || shape === null) return shape;
+	if (shape.kind === "tuple") return shape.items.map(dataOf);
+	const record: DataRecord = {};
+	for (const [name, value] of shape.entries) {
+		if (!Object.hasOwn(record, name)) record[name] = dataOf(value);
+	}
+	return record;
+}
+
+// Legality lives here: an item index picks from the pool, a drop picks one of
+// the results still held (and is skipped when none is), a rehash picks one of
+// the held results from before the last destroy() (and is skipped when none
+// is), a repeat picks any held result, and a repeated key keeps its first
+// value. A cycle hashes its item and drops the result, then hashes and drops
+// the empty tuple, so production's last output is no longer that result, and
+// only then destroys, collects and hashes equal data. The plan ends by hashing
+// fresh copies of every result held since the last destroy(), so each held
+// value is asked again after the last gc.
+function resolve(history: History): Plan {
+	const steps: Array<Step> = [];
+	const held: Array<{ step: number; data: DataRecord | DataTuple; order: number; epoch: number }> = [];
+	let epoch = 0;
+	const itemOf = (item: number) => dataOf(history.pool[item % history.pool.length]) as DataRecord | DataTuple;
+	const hash = (data: DataRecord | DataTuple, order: number, shallow: boolean) => {
+		held.push({ step: steps.length, data, order, epoch });
+		steps.push({ kind: "hash", data, order, shallow });
+	};
+	const hashAndDrop = (data: DataRecord | DataTuple) => {
+		steps.push({ kind: "hash", data, order: 0, shallow: false });
+		steps.push({ kind: "drop", target: steps.length - 1 });
+	};
+	for (const entry of history.commands) {
+		switch (entry.kind) {
+			case "hash":
+				hash(itemOf(entry.item), entry.order, entry.shallow);
+				break;
+			case "invalid":
+				steps.push({ kind: "invalid", data: itemOf(entry.item), nested: entry.nested });
+				break;
+			case "drop": {
+				if (held.length === 0) break;
+				const [dropped] = held.splice(entry.slot % held.length, 1);
+				steps.push({ kind: "drop", target: dropped.step });
+				break;
+			}
+			case "gc":
+			case "collect":
+				steps.push(entry);
+				break;
+			case "destroy":
+				epoch += 1;
+				steps.push(entry);
+				break;
+			case "rehash": {
+				const earlier = held.filter((result) => result.epoch < epoch);
+				if (earlier.length === 0) break;
+				steps.push({ kind: "rehash", target: earlier[entry.slot % earlier.length].step });
+				break;
+			}
+			case "repeat":
+				if (held.length === 0) break;
+				steps.push({ kind: "repeat", target: held[entry.slot % held.length].step });
+				break;
+			case "cycle": {
+				const data = itemOf(entry.item);
+				hashAndDrop(data);
+				hashAndDrop([]);
+				if (entry.destroy) {
+					epoch += 1;
+					steps.push({ kind: "destroy" });
+				}
+				if (entry.collect) steps.push({ kind: "collect" });
+				hash(data, 1, false);
+				steps.push({ kind: "gc" });
+				hash(data, 2, false);
+				break;
+			}
+		}
+	}
+	for (const { data, order } of held.filter((result) => result.epoch === epoch)) {
+		steps.push({ kind: "hash", data, order: order + 1, shallow: false });
+	}
+	return { sortArrays: history.sortArrays, freeze: history.freeze, steps };
+}
+
+// ---------------------------------------------------------------- model
+
+// Structural identity, independent of the trie: a tagged string per datum.
+// Records sort their keys; tuples keep their order, or sort their parts under
+// sortArrays, which makes them multisets.
+function structuralKey(value: unknown, sortArrays: boolean): string {
+	if (Array.isArray(value)) {
+		const parts = value.map((item) => structuralKey(item, sortArrays));
+		if (sortArrays) parts.sort();
+		return `tuple[${parts.join(",")}]`;
+	}
+	if (value === null) return "null";
+	if (typeof value === "object") {
+		const record = value as Record<string, unknown>;
+		const parts = Object.keys(record)
+			.sort()
+			.map((name) => `${JSON.stringify(name)}:${structuralKey(record[name], sortArrays)}`);
+		return `record{${parts.join(",")}}`;
+	}
+	if (typeof value === "string") return `string:${JSON.stringify(value)}`;
+	return `${typeof value}:${String(value)}`;
+}
+
+interface Peer {
+	step: number;
+	equal: boolean;
+}
+
+interface NestedExpectation {
+	key: string;
+	parentIsTuple: boolean;
+}
+
+interface HashExpectation {
+	step: number;
+	data: DataRecord | DataTuple;
+	peers: Array<Peer>;
+	nested: Array<NestedExpectation>;
+}
+
+interface RepeatExpectation {
+	step: number;
+	data: DataRecord | DataTuple;
+}
+
+interface Expected {
+	sortArrays: boolean;
+	hashes: Array<HashExpectation>;
+	/** Steps that pass a result from before the last destroy() to æ. */
+	rehashes: Array<number>;
+	/** Steps that pass an input instance to æ again; the result equals its data. */
+	repeats: Array<RepeatExpectation>;
+}
+
+// Peers are the results the caller holds at this hash that were returned
+// since the last destroy(): L1 and L2 compare only those. A drop removes a
+// result from the held set; destroy() starts a new epoch, and earlier results
+// stay held (they can still be dropped and collected) but are not compared.
+// An omitted sortArrays is false (README.md:40).
+function model(plan: Plan): Expected {
+	const sortArrays = plan.sortArrays === true;
+	const held = new Map<number, { key: string; epoch: number; data: DataRecord | DataTuple }>();
+	const hashes: Array<HashExpectation> = [];
+	const rehashes: Array<number> = [];
+	const repeats: Array<RepeatExpectation> = [];
+	let epoch = 0;
+	plan.steps.forEach((step, index) => {
+		switch (step.kind) {
+			case "hash": {
+				const structural = structuralKey(step.data, sortArrays);
+				const peers: Array<Peer> = [];
+				for (const [peer, entry] of held) {
+					if (entry.epoch === epoch) peers.push({ step: peer, equal: entry.key === structural });
+				}
+				const parentIsTuple = Array.isArray(step.data);
+				const nested = Object.keys(step.data)
+					.filter((name) => {
+						const child = (step.data as Record<string, Data>)[name];
+						return typeof child === "object" && child !== null;
+					})
+					.map((name) => ({ key: name, parentIsTuple }));
+				hashes.push({ step: index, data: step.data, peers, nested });
+				held.set(index, { key: structural, epoch, data: step.data });
+				break;
+			}
+			case "drop":
+				held.delete(step.target);
+				break;
+			case "invalid":
+			case "gc":
+			case "collect":
+				break;
+			case "destroy":
+				epoch += 1;
+				break;
+			case "rehash":
+				rehashes.push(index);
+				break;
+			case "repeat": {
+				const target = held.get(step.target);
+				if (target !== undefined) repeats.push({ step: index, data: target.data });
+				break;
+			}
+		}
+	});
+	return { sortArrays, hashes, rehashes, repeats };
+}
+
+// ---------------------------------------------------------------- driver
+
+type Haesh = ReturnType<typeof createHaesh>[0];
+
+interface NestedObservation {
+	key: string;
+	sameAsChild?: boolean;
+	inParent?: boolean;
+	error?: string;
+}
+
+interface HashObservation {
+	step: number;
+	error?: string;
+	sameAs?: Array<number>;
+	value?: unknown;
+	again?: boolean | string;
+	nested?: Array<NestedObservation>;
+	/** Which of this step's æ returns came from before the last destroy(). */
+	stale?: Array<string>;
+	frozen?: Frozenness;
+}
+
+interface RehashObservation {
+	step: number;
+	error?: string;
+	stale?: boolean;
+	frozen?: Frozenness;
+}
+
+interface RepeatObservation {
+	step: number;
+	error?: string;
+	value?: unknown;
+	stale?: boolean;
+	frozen?: Frozenness;
+}
+
+/** Whether every record and tuple reachable from a returned value is frozen, none is, or some are. */
+type Frozenness = "all" | "none" | "some";
+
+function frozennessOf(value: unknown): Frozenness {
+	let frozen = 0;
+	let open = 0;
+	const visit = (node: unknown) => {
+		if (typeof node !== "object" || node === null) return;
+		if (Object.isFrozen(node)) frozen += 1;
+		else open += 1;
+		for (const child of Object.values(node)) visit(child);
+	};
+	visit(value);
+	if (open === 0) return "all";
+	return frozen === 0 ? "none" : "some";
+}
+
+/** Entry counts of the internal state that `ref` exposes, read after every result was dropped and collected. */
+interface StateObservation {
+	sum_node_Map: number;
+	object_trie: number;
+	array_trie: number;
+	string_id_Map: number;
+	function_id_Map: number;
+}
+
+function sizesOf(state: State): StateObservation {
+	return {
+		sum_node_Map: state.sum_node_Map.size,
+		object_trie: state.object_trie.size,
+		array_trie: state.array_trie.size,
+		string_id_Map: state.string_id_Map.size,
+		function_id_Map: state.function_id_Map.size,
+	};
+}
+
+/** createHaesh itself, and errors production raised outside an æ call (its cleanup callbacks). */
+interface ErrorsObservation {
+	errors: Array<string>;
+}
+
+// Every reference æ returns, mapped weakly to the destroy() epoch it was first
+// returned in, so the driver can tell an old reference without keeping it.
+interface Returns {
+	epoch: number;
+	firstReturnedIn: WeakMap<object, number>;
+}
+
+function staleReturn(returns: Returns, value: unknown): boolean {
+	if (typeof value !== "object" || value === null) return false;
+	const first = returns.firstReturnedIn.get(value);
+	if (first === undefined) {
+		returns.firstReturnedIn.set(value, returns.epoch);
+		return false;
+	}
+	return first < returns.epoch;
+}
+
+interface GcObservation {
+	step: number;
+	collected: Array<number>;
+	/**
+	 * At a collect step: dropped hash steps whose results are gone before any
+	 * cleanup ran. `collected` stays empty there, because whether a cleanup
+	 * from an earlier collection ran before this gc() follows the clock.
+	 */
+	cleared?: Array<number>;
+	errors: Array<string>;
+}
+
+function messageOf(error: unknown): string {
+	return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+}
+
+// A copy that observation data accepts: a hole in a returned array is kept as
+// HOLE, which no generated leaf equals.
+const HOLE = "[hole]";
+
+function snapshot(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		return Array.from({ length: value.length }, (_, index) => (index in value ? snapshot(value[index]) : HOLE));
+	}
+	if (typeof value !== "object" || value === null) return value;
+	const record: Record<string, unknown> = {};
+	for (const name of Object.keys(value)) record[name] = snapshot((value as Record<string, unknown>)[name]);
+	return record;
+}
+
+function rotate<T>(items: Array<T>, order: number): Array<T> {
+	if (items.length < 2) return items;
+	const shift = order % items.length;
+	return [...items.slice(shift), ...items.slice(0, shift)];
+}
+
+// A fresh input, never a plan object: records get their keys in a rotated
+// order, and under sortArrays tuples get their items rotated too.
+function rebuild(value: Data, order: number, sortArrays: boolean): Data {
+	if (Array.isArray(value)) {
+		const items = value.map((item) => rebuild(item, order, sortArrays));
+		return sortArrays ? rotate(items, order) : items;
+	}
+	if (typeof value !== "object" || value === null) return value;
+	const record: DataRecord = {};
+	for (const name of rotate(Object.keys(value), order)) {
+		record[name] = rebuild(value[name], order, sortArrays);
+	}
+	return record;
+}
+
+function freshInput(data: Data, order: number, sortArrays: boolean): ObjectValue | ArrayValue {
+	return rebuild(data, order, sortArrays) as ObjectValue | ArrayValue;
+}
+
+// A fresh top level whose nested records and tuples are already canonical:
+// each child is hashed first and its result put in its place.
+function shallowInput(
+	æ: Haesh,
+	data: Data,
+	order: number,
+	sortArrays: boolean,
+	returns: Returns,
+	stale: Array<string>,
+): ObjectValue | ArrayValue {
+	const input = freshInput(data, order, sortArrays) as Record<string, unknown>;
+	for (const name of Object.keys(input)) {
+		const child = input[name];
+		if (typeof child !== "object" || child === null) continue;
+		const canonical: unknown = æ(child as ObjectValue);
+		if (staleReturn(returns, canonical)) stale.push(`child ${name}`);
+		input[name] = canonical;
+	}
+	return input as ObjectValue | ArrayValue;
+}
+
+function nestedOf(
+	æ: Haesh,
+	canonical: object,
+	step: HashStep,
+	sortArrays: boolean,
+	returns: Returns,
+	stale: Array<string>,
+): Array<NestedObservation> {
+	const parent = canonical as Record<string, unknown>;
+	const nested: Array<NestedObservation> = [];
+	for (const name of Object.keys(step.data)) {
+		const child = (step.data as Record<string, Data>)[name];
+		if (typeof child !== "object" || child === null) continue;
+		try {
+			const shared: unknown = æ(freshInput(child, step.order + 1, sortArrays));
+			if (staleReturn(returns, shared)) stale.push(`nested ${name}`);
+			nested.push({
+				key: name,
+				sameAsChild: parent[name] === shared,
+				inParent: Object.values(parent).includes(shared),
+			});
+		} catch (error) {
+			nested.push({ key: name, error: messageOf(error) });
+		}
+	}
+	return nested;
+}
+
+// The driver's view of the instance under test. Held results, their input
+// instances and weak references to every result live here; a drop deletes the
+// result and its input.
+interface Run {
+	æ: Haesh;
+	sortArrays: boolean;
+	held: Map<number, object>;
+	inputs: Map<number, object>;
+	weak: Map<number, WeakRef<object>>;
+	registry: FinalizationRegistry<number>;
+	returns: Returns;
+	observe: (checkpoint: string, value: unknown) => void;
+}
+
+// Synchronous on purpose: the canonical value lives only in this frame and in
+// `held`, so dropping it from `held` leaves nothing in the async driver frame
+// that would keep it alive across a gc step.
+function hashStep(run: Run, index: number, step: HashStep): void {
+	const { æ, sortArrays, held, returns, observe } = run;
+	const stale: Array<string> = [];
+	let input: ObjectValue | ArrayValue;
+	let canonical: object;
+	try {
+		input = step.shallow
+			? shallowInput(æ, step.data, step.order, sortArrays, returns, stale)
+			: freshInput(step.data, step.order, sortArrays);
+		canonical = æ(input) as object;
+	} catch (error) {
+		observe("hash", { step: index, error: messageOf(error) } satisfies HashObservation);
+		return;
+	}
+	if (staleReturn(returns, canonical)) stale.push("result");
+	const sameAs = [...held].filter(([, value]) => value === canonical).map(([peer]) => peer);
+	let again: boolean | string;
+	try {
+		const repeated: unknown = æ(canonical as ObjectValue);
+		if (staleReturn(returns, repeated)) stale.push("again");
+		again = repeated === canonical;
+	} catch (error) {
+		again = messageOf(error);
+	}
+	const nested = nestedOf(æ, canonical, step, sortArrays, returns, stale);
+	observe("hash", {
+		step: index,
+		sameAs,
+		value: snapshot(canonical),
+		again,
+		nested,
+		stale,
+		frozen: frozennessOf(canonical),
+	} satisfies HashObservation);
+	held.set(index, canonical);
+	run.inputs.set(index, input);
+	if (typeof canonical === "object" && canonical !== null) {
+		run.weak.set(index, new WeakRef(canonical));
+		run.registry.register(canonical, index);
+	}
+}
+
+interface InvalidObservation {
+	step: number;
+	outcome: string;
+}
+
+// The Date goes after every other entry: "d" sorts after the generated keys,
+// and a tuple gets it last, so the walk has written for the other entries
+// before it throws.
+function withDate(container: Record<string, unknown>, nested: boolean): void {
+	if (nested) {
+		const children = Object.values(container).filter((child) => typeof child === "object" && child !== null);
+		const last = children.at(-1);
+		if (last !== undefined) {
+			withDate(last as Record<string, unknown>, false);
+			return;
+		}
+	}
+	if (Array.isArray(container)) container.push(new Date(0));
+	else container.d = new Date(0);
+}
+
+function invalidStep(run: Run, index: number, step: InvalidStep): void {
+	const input = freshInput(step.data, 0, run.sortArrays) as Record<string, unknown>;
+	withDate(input, step.nested);
+	let outcome = "returned";
+	try {
+		run.æ(input as ObjectValue);
+	} catch (error) {
+		outcome = error instanceof TypeError ? "TypeError" : messageOf(error);
+	}
+	run.observe("invalid", { step: index, outcome } satisfies InvalidObservation);
+}
+
+function rehashStep(run: Run, index: number, step: RehashStep): void {
+	const input = run.held.get(step.target);
+	if (input === undefined) return;
+	try {
+		const result: unknown = run.æ(input as ObjectValue);
+		run.observe("rehash", {
+			step: index,
+			stale: staleReturn(run.returns, result),
+			frozen: frozennessOf(result),
+		} satisfies RehashObservation);
+	} catch (error) {
+		run.observe("rehash", { step: index, error: messageOf(error) } satisfies RehashObservation);
+	}
+}
+
+function repeatStep(run: Run, index: number, step: RepeatStep): void {
+	const input = run.inputs.get(step.target);
+	if (input === undefined) return;
+	try {
+		const result: unknown = run.æ(input as ObjectValue);
+		run.observe("repeat", {
+			step: index,
+			value: snapshot(result),
+			stale: staleReturn(run.returns, result),
+			frozen: frozennessOf(result),
+		} satisfies RepeatObservation);
+	} catch (error) {
+		run.observe("repeat", { step: index, error: messageOf(error) } satisfies RepeatObservation);
+	}
+}
+
+const MIN_COLLECT_ROUNDS = 4;
+const COLLECT_ROUNDS = 25;
+
+function nextTask(ms: number): Promise<void> {
+	return new Promise((settle) => setTimeout(settle, ms));
+}
+
+// Waits on the driver's own registry, not on the clock: it collects until
+// every dropped result that is gone has had its cleanup run, and once more so
+// that production's cleanups from the same collection have run as well; a
+// value can need several collections, so it collects at least four times. The
+// round limit only bounds a run in which collection never settles. Each gc()
+// starts a new job, because a value created or dereferenced in the current
+// job survives it.
+async function collectGarbage(collect: () => void, run: Run, collected: Array<number>): Promise<void> {
+	for (let round = 0; round < COLLECT_ROUNDS; round++) {
+		await nextTask(0);
+		collect();
+		await nextTask(0);
+		const pending = [...run.weak].some(
+			([hashed, ref]) => !run.held.has(hashed) && !collected.includes(hashed) && ref.deref() === undefined,
+		);
+		if (round >= MIN_COLLECT_ROUNDS - 1 && !pending) break;
+	}
+	await nextTask(0);
+}
+
+// Production's cleanup callbacks run outside any æ call, so an error there is
+// an uncaught exception. While the driver runs, it takes the process's
+// listeners for that event and records each error, so the check rejects it
+// instead of the test run failing on it.
+function captureUncaught(errors: Array<string>): () => void {
+	const previous = process.listeners("uncaughtException");
+	process.removeAllListeners("uncaughtException");
+	const listener = (error: unknown) => {
+		errors.push(messageOf(error));
+	};
+	process.on("uncaughtException", listener);
+	return () => {
+		process.removeListener("uncaughtException", listener);
+		for (const restored of previous) process.on("uncaughtException", restored);
+	};
+}
+
+// Runs the plan on one fresh instance. The driver's FinalizationRegistry
+// records which hash steps' results were collected, observed at each gc step,
+// so the reach counts show that the gc steps freed something. A plan with a gc
+// or collect step ends by dropping every result and collecting once more, so a
+// cleanup error is recorded in this history and not in a later one; a plan
+// without one sets no timer, so the work bound judges it. With `drain`, every
+// plan ends that way, and the driver then observes the entry counts of the
+// state that `ref` exposes.
+async function driver(
+	plan: Plan,
+	observe: (checkpoint: string, value: unknown) => void,
+	drain = false,
+): Promise<void> {
+	const collect = (globalThis as { gc?: () => void }).gc;
+	if (typeof collect !== "function") {
+		throw new Error(
+			'haesh oracle setup: globalThis.gc is missing. Run Vitest with pool "forks" and execArgv ["--expose-gc"].',
+		);
+	}
+	const errors: Array<string> = [];
+	const release = captureUncaught(errors);
+	try {
+		let instance: ReturnType<typeof createHaesh>;
+		let state: State | undefined;
+		try {
+			const options: CreateOptions = {
+				ref: (exposed) => {
+					state = exposed;
+				},
+			};
+			if (plan.sortArrays !== undefined) options.sortArrays = plan.sortArrays;
+			if (plan.freeze !== undefined) options.freeze = plan.freeze;
+			instance = createHaesh(options);
+			const [æ, destroy] = instance;
+			if (typeof æ !== "function" || typeof destroy !== "function") throw new TypeError("createHaesh returned no [æ, destroy] pair");
+		} catch (error) {
+			observe("create", { errors: [messageOf(error)] } satisfies ErrorsObservation);
+			return;
+		}
+		const [æ, destroy] = instance;
+		const collected: Array<number> = [];
+		const run: Run = {
+			æ,
+			sortArrays: plan.sortArrays === true,
+			held: new Map(),
+			inputs: new Map(),
+			weak: new Map(),
+			registry: new FinalizationRegistry<number>((step) => {
+				collected.push(step);
+			}),
+			returns: { epoch: 0, firstReturnedIn: new WeakMap() },
+			observe,
+		};
+		for (let index = 0; index < plan.steps.length; index++) {
+			const step = plan.steps[index];
+			switch (step.kind) {
+				case "hash":
+					hashStep(run, index, step);
+					break;
+				case "invalid":
+					invalidStep(run, index, step);
+					break;
+				case "drop":
+					run.held.delete(step.target);
+					run.inputs.delete(step.target);
+					break;
+				case "gc":
+					await collectGarbage(collect, run, collected);
+					observe("gc", {
+						step: index,
+						collected: [...collected].sort((a, b) => a - b),
+						errors: [...errors],
+					} satisfies GcObservation);
+					break;
+				case "collect": {
+					await nextTask(0);
+					collect();
+					const cleared = [...run.weak]
+						.filter(([hashed, ref]) => !run.held.has(hashed) && ref.deref() === undefined)
+						.map(([hashed]) => hashed);
+					observe("gc", { step: index, collected: [], cleared, errors: [...errors] } satisfies GcObservation);
+					break;
+				}
+				case "destroy":
+					destroy();
+					run.returns.epoch += 1;
+					break;
+				case "rehash":
+					rehashStep(run, index, step);
+					break;
+				case "repeat":
+					repeatStep(run, index, step);
+					break;
+			}
+		}
+		if (drain || plan.steps.some((step) => step.kind === "gc" || step.kind === "collect")) {
+			run.held.clear();
+			run.inputs.clear();
+			await collectGarbage(collect, run, collected);
+		}
+		if (drain && state !== undefined) observe("state", sizesOf(state));
+		observe("uncaught", { errors } satisfies ErrorsObservation);
+	} finally {
+		release();
+	}
+}
+
+// ---------------------------------------------------------------- reach
+
+const HELD_REHASHED = "held value re-hashed";
+const DIFFERENT_HELD = "different data held together";
+const NESTED = "nested record or tuple";
+const DROPPED_COLLECTED = "dropped value collected";
+const COLLECTED_AFTER_DESTROY = "value from before destroy() collected after it";
+const OLD_REFERENCE_HASHED = "reference from before destroy() passed to æ";
+const CLEARED_BEFORE_CLEANUP = "dropped value gone before its cleanup ran";
+const INPUT_REPEATED = "same input instance passed again";
+const CANONICAL_CHILDREN = "fresh input with canonical children";
+const THREW_PART_WAY = "input that throws part way";
+
+const STATES = [
+	HELD_REHASHED,
+	DIFFERENT_HELD,
+	NESTED,
+	DROPPED_COLLECTED,
+	COLLECTED_AFTER_DESTROY,
+	OLD_REFERENCE_HASHED,
+	CLEARED_BEFORE_CLEANUP,
+	INPUT_REPEATED,
+	CANONICAL_CHILDREN,
+	THREW_PART_WAY,
+];
+
+function reached(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Array<string> {
+	const states = new Set<string>();
+	for (const hash of expected.hashes) {
+		if (hash.peers.some((peer) => peer.equal)) states.add(HELD_REHASHED);
+		if (hash.peers.some((peer) => !peer.equal)) states.add(DIFFERENT_HELD);
+		if (hash.nested.length > 0) states.add(NESTED);
+	}
+	if (expected.rehashes.length > 0) states.add(OLD_REFERENCE_HASHED);
+	if (expected.repeats.length > 0) states.add(INPUT_REPEATED);
+	if (plan.steps.some((step) => step.kind === "invalid")) states.add(THREW_PART_WAY);
+	if (plan.steps.some((step) => step.kind === "hash" && step.shallow && Object.values(step.data).some((child) => typeof child === "object" && child !== null))) {
+		states.add(CANONICAL_CHILDREN);
+	}
+	for (const observation of trace) {
+		if (observation.checkpoint !== "gc") continue;
+		const gc = observation.value as GcObservation;
+		if (gc.collected.length > 0) states.add(DROPPED_COLLECTED);
+		if ((gc.cleared?.length ?? 0) > 0) states.add(CLEARED_BEFORE_CLEANUP);
+		const destroyedAfter = (hashed: number) =>
+			plan.steps.some((step, index) => step.kind === "destroy" && index > hashed && index < gc.step);
+		if (gc.collected.some(destroyedAfter)) states.add(COLLECTED_AFTER_DESTROY);
+	}
+	return [...states];
+}
+
+function hashOf(item: number, order = 0, shallow = false): HashCommand {
+	return { kind: "hash", item, order, shallow };
+}
+
+// Each construction keeps the generated options and replaces the pool and the
+// commands with a fixed boundary shape the arbitrary can generate.
+const constructed = [
+	{
+		name: "record dropped before destroy(), equal record held after it",
+		enters: [HELD_REHASHED, DROPPED_COLLECTED, COLLECTED_AFTER_DESTROY],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [{ kind: "record", entries: [["a", 1]] }],
+			commands: [
+				hashOf(0),
+				{ kind: "drop", slot: 0 },
+				{ kind: "destroy" },
+				hashOf(0),
+				{ kind: "gc" },
+				hashOf(0, 1),
+			],
+		}),
+	},
+	{
+		name: 'tuple ["x"] dropped before destroy(), ["y"] held after it',
+		enters: [HELD_REHASHED, DROPPED_COLLECTED, COLLECTED_AFTER_DESTROY],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "tuple", items: ["x"] },
+				{ kind: "tuple", items: ["y"] },
+			],
+			commands: [hashOf(0), { kind: "drop", slot: 0 }, { kind: "destroy" }, hashOf(1), { kind: "gc" }, hashOf(1, 1)],
+		}),
+	},
+	{
+		name: "nested records held, a tuple dropped and collected, no destroy()",
+		enters: [HELD_REHASHED, DIFFERENT_HELD, NESTED, DROPPED_COLLECTED],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "record", entries: [["a", { kind: "record", entries: [["b", 1]] }]] },
+				{ kind: "record", entries: [["a", { kind: "record", entries: [["b", 0]] }]] },
+				{ kind: "tuple", items: ["x"] },
+			],
+			commands: [hashOf(0), hashOf(2), { kind: "drop", slot: 1 }, hashOf(1), { kind: "gc" }, hashOf(0, 1)],
+		}),
+	},
+	{
+		name: "record held across destroy(), passed to æ, then hashed fresh",
+		enters: [HELD_REHASHED, OLD_REFERENCE_HASHED],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [{ kind: "record", entries: [["a", 1]] }],
+			commands: [hashOf(0), { kind: "destroy" }, { kind: "rehash", slot: 0 }, hashOf(0, 1)],
+		}),
+	},
+	// The trie pruning walks up from a collected leaf and stops at the first
+	// map that still holds something; ["x"] ends inside the paths of
+	// ["x", undefined] and ["x", "y"], and undefined is an edge as well.
+	{
+		name: 'tuple ["x"] dropped and collected inside held ["x", undefined] and ["x", "y"]',
+		enters: [HELD_REHASHED, DIFFERENT_HELD, DROPPED_COLLECTED],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "tuple", items: ["x", undefined] },
+				{ kind: "tuple", items: ["x"] },
+				{ kind: "tuple", items: ["x", "y"] },
+			],
+			commands: [hashOf(0), hashOf(1), hashOf(2), { kind: "drop", slot: 1 }, { kind: "gc" }],
+		}),
+	},
+	{
+		name: 'tuple ["x", "y"] dropped and collected beside held ["x", undefined]',
+		enters: [HELD_REHASHED, DIFFERENT_HELD, DROPPED_COLLECTED],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "tuple", items: ["x", "y"] },
+				{ kind: "tuple", items: ["x", undefined] },
+			],
+			commands: [hashOf(0), hashOf(1), { kind: "drop", slot: 0 }, { kind: "gc" }],
+		}),
+	},
+	{
+		name: "a record collected before its cleanup ran, equal record hashed in between",
+		enters: [HELD_REHASHED, DROPPED_COLLECTED, CLEARED_BEFORE_CLEANUP],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [{ kind: "record", entries: [["a", 1]] }],
+			commands: [{ kind: "cycle", item: 0, destroy: false, collect: true }],
+		}),
+	},
+	{
+		name: "strings, null and undefined in one tuple position, all held",
+		enters: [HELD_REHASHED, DIFFERENT_HELD],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "tuple", items: ["x"] },
+				{ kind: "tuple", items: ["y"] },
+				{ kind: "tuple", items: [null] },
+				{ kind: "tuple", items: [undefined] },
+			],
+			commands: [hashOf(0), hashOf(1), hashOf(2), hashOf(3)],
+		}),
+	},
+	{
+		name: "records with nested tuples, fresh and with canonical children, inputs repeated, no gc",
+		enters: [HELD_REHASHED, DIFFERENT_HELD, NESTED, INPUT_REPEATED, CANONICAL_CHILDREN, OLD_REFERENCE_HASHED],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "record", entries: [["a", { kind: "tuple", items: ["x"] }]] },
+				{ kind: "record", entries: [["a", { kind: "tuple", items: ["y"] }]] },
+			],
+			commands: [
+				hashOf(0),
+				hashOf(1),
+				hashOf(0, 1, true),
+				{ kind: "repeat", slot: 0 },
+				{ kind: "repeat", slot: 1 },
+				{ kind: "destroy" },
+				{ kind: "repeat", slot: 0 },
+				{ kind: "rehash", slot: 1 },
+			],
+		}),
+	},
+	{
+		name: 'tuples ["x", "y"] and ["y", "x"] held under the default options',
+		enters: [HELD_REHASHED, DIFFERENT_HELD],
+		build: (generated: History): History => ({
+			sortArrays: undefined,
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "tuple", items: ["x", "y"] },
+				{ kind: "tuple", items: ["y", "x"] },
+			],
+			commands: [hashOf(0), hashOf(1)],
+		}),
+	},
+	// The tuple twin of the record cycle above: a dead tuple leaf is still in
+	// the trie when equal data is hashed again.
+	{
+		name: 'tuple ["x"] collected before its cleanup ran, equal tuple hashed in between',
+		enters: [HELD_REHASHED, DROPPED_COLLECTED, CLEARED_BEFORE_CLEANUP],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [{ kind: "tuple", items: ["x"] }],
+			commands: [{ kind: "cycle", item: 0, destroy: false, collect: true }],
+		}),
+	},	{
+		name: "records and tuples that throw part way, at the top level and nested",
+		enters: [NESTED, THREW_PART_WAY],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "record", entries: [["a", "x"], ["b", { kind: "tuple", items: ["y", "x"] }]] },
+				{ kind: "tuple", items: ["x", { kind: "record", entries: [["a", "y"]] }] },
+			],
+			commands: [
+				{ kind: "invalid", item: 0, nested: false },
+				{ kind: "invalid", item: 0, nested: true },
+				{ kind: "invalid", item: 1, nested: false },
+				{ kind: "invalid", item: 1, nested: true },
+				hashOf(1),
+			],
+		}),
+	},
+];
+
+const CLEAN = constructed[2].name;
+const ACROSS_DESTROY = constructed[3].name;
+
+const CYCLE = constructed[6].name;
+
+const histories = {
+	arbitrary,
+	states: STATES,
+	runs: 15,
+	fixedSeeds: [20261209],
+	constructed,
+	bases: 1,
+};
+
+// ---------------------------------------------------------------- checks
+
+const L1 = "same data, same reference";
+const L2 = "different data, different reference";
+const L3 = "canonical value equals its data";
+const L4 = "nested values are shared";
+const L5 = "no throw on valid input";
+const L6 = "no reference from before destroy()";
+
+const TIMEOUT_MS = 40_000;
+
+function rehashObservations(trace: ReadonlyArray<Observation>): Map<number, RehashObservation> {
+	const byStep = new Map<number, RehashObservation>();
+	for (const observation of trace) {
+		if (observation.checkpoint !== "rehash") continue;
+		const rehash = observation.value as RehashObservation;
+		byStep.set(rehash.step, rehash);
+	}
+	return byStep;
+}
+
+function repeatObservations(trace: ReadonlyArray<Observation>): Map<number, RepeatObservation> {
+	const byStep = new Map<number, RepeatObservation>();
+	for (const observation of trace) {
+		if (observation.checkpoint !== "repeat") continue;
+		const repeat = observation.value as RepeatObservation;
+		byStep.set(repeat.step, repeat);
+	}
+	return byStep;
+}
+
+// Errors outside an æ call's return: createHaesh failing, and errors that
+// production's cleanup raised, seen at gc steps and when the driver ends.
+function errorsOutsideCalls(trace: ReadonlyArray<Observation>): Array<string> {
+	const errors = new Set<string>();
+	for (const observation of trace) {
+		if (!["create", "gc", "uncaught"].includes(observation.checkpoint)) continue;
+		for (const error of (observation.value as ErrorsObservation).errors) errors.add(error);
+	}
+	return [...errors];
+}
+
+function hashObservations(trace: ReadonlyArray<Observation>): Map<number, HashObservation> {
+	const byStep = new Map<number, HashObservation>();
+	for (const observation of trace) {
+		if (observation.checkpoint !== "hash") continue;
+		const hash = observation.value as HashObservation;
+		byStep.set(hash.step, hash);
+	}
+	return byStep;
+}
+
+// A step whose hash threw has no reference; L5 reports it, and the identity
+// laws compare only steps that returned.
+function checkSameReference(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const observed = hashObservations(trace);
+	for (const hash of expected.hashes) {
+		const actual = observed.get(hash.step);
+		if (actual?.sameAs === undefined) continue;
+		for (const peer of hash.peers) {
+			if (!peer.equal || observed.get(peer.step)?.sameAs === undefined) continue;
+			if (!actual.sameAs.includes(peer.step)) {
+				return violation(
+					"hash",
+					`step ${hash.step} hashed data structurally equal to the held result of step ${peer.step}, but æ returned a different reference`,
+					L1,
+					{ actual: actual.sameAs, expected: hash.peers.filter((p) => p.equal).map((p) => p.step) },
+				);
+			}
+		}
+	}
+	return pass;
+}
+
+function checkDifferentReference(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const observed = hashObservations(trace);
+	for (const hash of expected.hashes) {
+		const actual = observed.get(hash.step);
+		if (actual?.sameAs === undefined) continue;
+		for (const peer of hash.peers) {
+			if (peer.equal || !actual.sameAs.includes(peer.step)) continue;
+			return violation(
+				"hash",
+				`step ${hash.step} hashed data structurally different from the held result of step ${peer.step}, but æ returned that same reference`,
+				L2,
+				{ actual: actual.sameAs, expected: hash.peers.filter((p) => p.equal).map((p) => p.step) },
+			);
+		}
+	}
+	return pass;
+}
+
+function checkEqualsData(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const observed = hashObservations(trace);
+	for (const hash of expected.hashes) {
+		const actual = observed.get(hash.step);
+		if (actual === undefined || actual.error !== undefined) continue;
+		if (structuralKey(actual.value, expected.sortArrays) !== structuralKey(hash.data, expected.sortArrays)) {
+			return violation("hash", `the canonical value of step ${hash.step} is not structurally equal to its data`, L3, {
+				actual: actual.value,
+				expected: hash.data,
+			});
+		}
+		if (actual.again !== true) {
+			return violation("hash", `æ(æ(d)) is not æ(d) at step ${hash.step}`, L3, {
+				actual: actual.again,
+				expected: true,
+			});
+		}
+	}
+	const repeated = repeatObservations(trace);
+	for (const repeat of expected.repeats) {
+		const actual = repeated.get(repeat.step);
+		if (actual === undefined || actual.error !== undefined) continue;
+		if (structuralKey(actual.value, expected.sortArrays) !== structuralKey(repeat.data, expected.sortArrays)) {
+			return violation("repeat", `æ on a repeated input instance at step ${repeat.step} is not structurally equal to its data`, L3, {
+				actual: actual.value,
+				expected: repeat.data,
+			});
+		}
+	}
+	return pass;
+}
+
+// Under sortArrays a canonical tuple keeps the order it was first seen in, so
+// for a tuple parent the shared child only has to be one of its elements.
+function checkNestedShared(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const observed = hashObservations(trace);
+	for (const hash of expected.hashes) {
+		const actual = observed.get(hash.step);
+		if (actual?.nested === undefined) continue;
+		for (const owed of hash.nested) {
+			const nested = actual.nested.find((entry) => entry.key === owed.key);
+			if (nested === undefined || nested.error !== undefined) continue;
+			const shared = expected.sortArrays && owed.parentIsTuple ? nested.inParent : nested.sameAsChild;
+			if (shared !== true) {
+				return violation(
+					"hash",
+					`æ(d)[${JSON.stringify(owed.key)}] is not æ(d[${JSON.stringify(owed.key)}]) at step ${hash.step}`,
+					L4,
+					{ actual: nested, expected: { key: owed.key, shared: true } },
+				);
+			}
+		}
+	}
+	return pass;
+}
+
+function checkNoThrow(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const observed = hashObservations(trace);
+	for (const hash of expected.hashes) {
+		const actual = observed.get(hash.step);
+		const errors = [
+			actual === undefined ? "no observation" : actual.error,
+			typeof actual?.again === "string" ? actual.again : undefined,
+			...(actual?.nested ?? []).map((entry) => entry.error),
+		].filter((error) => error !== undefined);
+		if (errors.length > 0) {
+			return violation("hash", `æ threw on valid data at step ${hash.step}`, L5, {
+				actual: errors,
+				expected: [],
+			});
+		}
+	}
+	const rehashed = rehashObservations(trace);
+	for (const step of expected.rehashes) {
+		const error = rehashed.get(step)?.error;
+		if (error !== undefined) {
+			return violation("rehash", `æ threw on a value from before destroy() at step ${step}`, L5, {
+				actual: [error],
+				expected: [],
+			});
+		}
+	}
+	const repeated = repeatObservations(trace);
+	for (const repeat of expected.repeats) {
+		const error = repeated.get(repeat.step)?.error;
+		if (error !== undefined) {
+			return violation("repeat", `æ threw on a repeated input instance at step ${repeat.step}`, L5, {
+				actual: [error],
+				expected: [],
+			});
+		}
+	}
+	const outside = errorsOutsideCalls(trace);
+	if (outside.length > 0) {
+		return violation("uncaught", "createHaesh or a cleanup of the instance threw", L5, {
+			actual: outside,
+			expected: [],
+		});
+	}
+	return pass;
+}
+
+function checkNoOldReference(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const observed = hashObservations(trace);
+	for (const hash of expected.hashes) {
+		const stale = observed.get(hash.step)?.stale ?? [];
+		if (stale.length > 0) {
+			return violation("hash", `æ returned a reference from before destroy() at step ${hash.step}`, L6, {
+				actual: stale,
+				expected: [],
+			});
+		}
+	}
+	const rehashed = rehashObservations(trace);
+	for (const step of expected.rehashes) {
+		if (rehashed.get(step)?.stale === true) {
+			return violation("rehash", `æ(c) returned c, a reference from before destroy(), at step ${step}`, L6, {
+				actual: true,
+				expected: false,
+			});
+		}
+	}
+	const repeated = repeatObservations(trace);
+	for (const repeat of expected.repeats) {
+		if (repeated.get(repeat.step)?.stale === true) {
+			return violation("repeat", `æ on a repeated input instance returned a reference from before destroy() at step ${repeat.step}`, L6, {
+				actual: true,
+				expected: false,
+			});
+		}
+	}
+	return pass;
+}
+
+// ---------------------------------------------------------------- calibrations
+
+function corruptFirstHash(
+	trace: ReadonlyArray<Observation>,
+	matches: (hash: HashObservation) => boolean,
+	change: (hash: HashObservation) => HashObservation,
+): ReadonlyArray<Observation> | undefined {
+	const index = trace.findIndex(
+		(observation) => observation.checkpoint === "hash" && matches(observation.value as HashObservation),
+	);
+	if (index === -1) return undefined;
+	return trace.map((observation, at) =>
+		at === index ? { checkpoint: "hash", value: change(observation.value as HashObservation) } : observation,
+	);
+}
+
+const shared = { resolve, model, reached, driver, timeout: TIMEOUT_MS };
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-same-data-same-reference",
+	work: { ratio: 1.05 },
+	law: {
+		statement:
+			"For every history on one instance and every datum d whose result c the caller still holds, with no destroy() since c was returned, æ(d′) === c for every fresh structurally equal d′ (records in any key order, tuples in order, any order with sortArrays).",
+		authority:
+			'README.md:6-8 and README.md:10 ("Call æ twice with structurally equal data and you get the same reference back"). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: destroy() is a cleanup function that frees the memory; it does not destroy the instance, and the instance stays in use after it; a value B created after destroy() and held keeps its entry when the garbage collector frees a value A created before it.',
+		limits:
+			"Results from before the last destroy() are not compared. No functions, -0, prototype-named or symbol keys, or inputs mutated after hashing. gc is forced with gc() and short timeouts; a value the engine keeps alive is not collected.",
+	},
+	histories,
+	check: checkSameReference,
+	calibrations: [
+		{
+			name: "a re-hash of held data returns a new reference",
+			law: L1,
+			history: { constructed: CLEAN },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => (hash.sameAs?.length ?? 0) > 0,
+					(hash) => ({ ...hash, sameAs: [] }),
+				),
+		},
+	],
+});
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-different-data-different-reference",
+	law: {
+		statement:
+			"For every two structurally different data hashed on one instance and both held, with no destroy() between them, æ returns different references.",
+		authority: "README.md:8 (records unordered, tuples ordered). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
+		limits:
+			"Only results returned since the last destroy() are compared. No functions, -0, prototype-named or symbol keys, or inputs mutated after hashing.",
+	},
+	histories,
+	check: checkDifferentReference,
+	calibrations: [
+		{
+			name: "different data shares the first held reference",
+			law: L2,
+			history: { constructed: CLEAN },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => hash.step === 3,
+					(hash) => ({ ...hash, sameAs: [0] }),
+				),
+		},
+	],
+});
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-canonical-equals-data",
+	law: {
+		statement:
+			"For every datum d, æ(d) has the same own keys and values as d, deeply (tuples compared as multisets under sortArrays), and æ(æ(d)) === æ(d).",
+		authority:
+			'README.md:5 ("Records and Tuples without custom classes") and README.md:40 for multiset tuples. Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+		limits:
+			"Under sortArrays the canonical tuple's order is not checked here; haesh-sort-arrays-order checks it. Frozenness is checked by haesh-freeze. No functions, -0, prototype-named or symbol keys.",
+	},
+	histories,
+	check: checkEqualsData,
+	calibrations: [
+		{
+			name: "the canonical value loses its keys",
+			law: L3,
+			history: { constructed: CLEAN },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					() => true,
+					(hash) => ({ ...hash, value: {} }),
+				),
+		},
+	],
+});
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-nested-values-shared",
+	law: {
+		statement:
+			"For every datum d with a nested record or tuple at key k, æ(d)[k] === æ(d[k]); under sortArrays, for a tuple d, æ(d[k]) is one of æ(d)'s elements.",
+		authority:
+			'README.md:9 ("Nested values are canonicalized automatically and shared"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+		limits:
+			"Checked right after each hash, against a fresh copy of d[k]. Under sortArrays a tuple parent is checked by membership, not position. No functions, -0, prototype-named or symbol keys.",
+	},
+	histories,
+	check: checkNestedShared,
+	calibrations: [
+		{
+			name: "a nested value is copied instead of shared",
+			law: L4,
+			history: { constructed: CLEAN },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => (hash.nested?.length ?? 0) > 0,
+					(hash) => ({
+						...hash,
+						nested: (hash.nested ?? []).map((entry) => ({ ...entry, sameAsChild: false, inParent: false })),
+					}),
+				),
+		},
+	],
+});
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-no-throw-on-valid-input",
+	law: {
+		statement:
+			"For every record or tuple made of records, tuples, strings, numbers, bigints, booleans, null and undefined, æ returns without throwing, also for æ(æ(d)) and nested parts, and no cleanup callback of the instance throws asynchronously.",
+		authority: "README.md:54 (accepted value types). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
+		limits:
+			"Functions are not generated, so source-mode errors for sourceless functions are not covered. No -0, prototype-named or symbol keys.",
+	},
+	histories,
+	check: checkNoThrow,
+	calibrations: [
+		{
+			name: "æ throws on a valid record",
+			law: L5,
+			history: { constructed: CLEAN },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					() => true,
+					(hash) => ({ step: hash.step, error: "TypeError: haesh cannot hash [object Object]" }),
+				),
+		},
+	],
+});
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-no-reference-from-before-destroy",
+	law: {
+		statement:
+			"For every history and every reference c returned before the last destroy(), no later æ call returns c, also not æ(c) itself.",
+		authority:
+			'Decision by Martin Adamko (GitHub attitude), 2026-12-09: "After the destroy, the B must get a new reference ... previous ones are never returned again to be used after destroy is called."',
+		limits:
+			"Covers references æ returns directly (results, æ(æ(d)), æ(d[k]) and æ(c)); an old value reachable only as a child inside a new canonical value is not checked. Only held results from before destroy() are passed back to æ. No functions, -0, prototype-named or symbol keys.",
+	},
+	histories,
+	check: checkNoOldReference,
+	calibrations: [
+		{
+			name: "æ(c) hands back c after destroy()",
+			law: L6,
+			history: { constructed: ACROSS_DESTROY },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "rehash"
+						? { checkpoint: "rehash", value: { ...(observation.value as RehashObservation), stale: true } }
+						: observation,
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- freeze
+
+const L7 = "freeze";
+
+// The model owes "all" under freeze: true and "none" under freeze false or
+// omitted (README.md:35-38), for every value a hash, repeat or rehash step
+// returns, its nested records and tuples included.
+function checkFrozen(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
+	const owed: Frozenness = plan.freeze === true ? "all" : "none";
+	for (const observation of trace) {
+		if (!["hash", "repeat", "rehash"].includes(observation.checkpoint)) continue;
+		const returned = observation.value as { step: number; frozen?: Frozenness };
+		if (returned.frozen === undefined || returned.frozen === owed) continue;
+		return violation(
+			observation.checkpoint,
+			`the value æ returned at step ${returned.step} has frozenness "${returned.frozen}" under freeze ${String(plan.freeze)}`,
+			L7,
+			{ actual: returned.frozen, expected: owed },
+		);
+	}
+	return pass;
+}
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-freeze",
+	law: {
+		statement:
+			"For every history with freeze: true, every value æ returns is frozen, its nested records and tuples included; with freeze omitted or false, none of them is.",
+		authority: "README.md:35-38 (freeze option and its default). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
+		limits:
+			"Inputs are never frozen by the caller, so a frozen input passed under freeze false is not covered. No functions, -0, prototype-named or symbol keys.",
+	},
+	histories,
+	check: checkFrozen,
+	calibrations: [
+		{
+			name: "one nested value is left unfrozen, or one is frozen",
+			law: L7,
+			history: { constructed: CLEAN },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => hash.frozen !== undefined,
+					(hash) => ({ ...hash, frozen: "some" }),
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- ref state
+
+const L10 = "ref state empties";
+
+// The driver drains every history: it drops every result and input, collects
+// until its own registry has seen the dropped results go, and then reads the
+// state that `ref` exposes. The caller holds nothing at that point, so every
+// counted entry is owed to be gone (README.md:12, 47-48, 58).
+function checkStateEmpty(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
+	const observation = trace.find((entry) => entry.checkpoint === "state");
+	if (observation === undefined) {
+		return violation("state", "ref never exposed the state, or the history ended before the drain", L10, {
+			actual: null,
+			expected: "state",
+		});
+	}
+	const sizes = observation.value as StateObservation;
+	const left = Object.entries(sizes).filter(([, size]) => size !== 0);
+	if (left.length > 0) {
+		return violation(
+			"state",
+			`after every result was dropped and collected, the state still holds entries in ${left.map(([name]) => name).join(", ")}`,
+			L10,
+			{ actual: sizes, expected: { sum_node_Map: 0, object_trie: 0, array_trie: 0, string_id_Map: 0, function_id_Map: 0 } },
+		);
+	}
+	return pass;
+}
+
+oracleProperty({
+	...shared,
+	driver: (plan: Plan, observe: (checkpoint: string, value: unknown) => void) => driver(plan, observe, true),
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-ref-state-empties",
+	law: {
+		statement:
+			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, string_id_Map and function_id_Map are empty.",
+		authority:
+			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:47-48 (ref) and README.md:58 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+		limits:
+			"The WeakMaps node_token_Map and input_node_Map cannot be counted. State outside `ref` (the sortArrays ordinals, the last returned value) is seen only through what it keeps in the counted maps. gc is forced with gc() and short timeouts.",
+	},
+	histories,
+	check: checkStateEmpty,
+	calibrations: [
+		{
+			name: "a pruned leaf stays in sum_node_Map",
+			law: L10,
+			history: { constructed: CLEAN },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "state"
+						? { checkpoint: "state", value: { ...(observation.value as StateObservation), sum_node_Map: 1 } }
+						: observation,
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- functions (identity mode)
+
+// Each history hashes data that holds one function instance in the same
+// place. Every instance comes from one factory, so all share one source text
+// and differ only by identity: the case where source matching would merge
+// closures that captured different values. Every result is held.
+type Wrap = "record" | "tuple" | "nested";
+
+interface FunctionHash {
+	fn: number;
+	wrap: Wrap;
+	leaf: "x" | 1;
+}
+
+interface FunctionHistory {
+	hashes: Array<FunctionHash>;
+}
+
+const functionHash: fc.Arbitrary<FunctionHash> = fc.record({
+	fn: fc.nat(3),
+	wrap: fc.constantFrom<Wrap>("record", "tuple", "nested"),
+	leaf: fc.constantFrom<"x" | 1>("x", 1),
+});
+
+const DIFFERENT_INSTANCES = "different instances, otherwise equal data";
+
+function functionKey(hash: FunctionHash): string {
+	return `${hash.wrap}:${hash.fn}:${String(hash.leaf)}`;
+}
+
+function sameButFunction(a: FunctionHash, b: FunctionHash): boolean {
+	return a.wrap === b.wrap && a.leaf === b.leaf && a.fn !== b.fn;
+}
+
+interface FunctionExpected {
+	/** For each hash, the earlier hashes whose data differs only in the function instance. */
+	distinct: Array<Array<number>>;
+}
+
+function functionModel(history: FunctionHistory): FunctionExpected {
+	return {
+		distinct: history.hashes.map((hash, index) =>
+			history.hashes.slice(0, index).flatMap((earlier, at) => (functionKey(earlier) !== functionKey(hash) ? [at] : [])),
+		),
+	};
+}
+
+interface FunctionObservation {
+	step: number;
+	error?: string;
+	sameAs?: Array<number>;
+}
+
+function makeCallback(): () => undefined {
+	return () => undefined;
+}
+
+function functionData(hash: FunctionHash, fn: Function): ObjectValue | ArrayValue {
+	switch (hash.wrap) {
+		case "record":
+			return { a: fn, b: hash.leaf } as ObjectValue;
+		case "tuple":
+			return [fn, hash.leaf] as ArrayValue;
+		case "nested":
+			return { a: [hash.leaf, fn] } as ObjectValue;
+	}
+}
+
+function functionDriver(history: FunctionHistory, observe: (checkpoint: string, value: unknown) => void): void {
+	const [æ] = createHaesh({ functions: "identity" });
+	const instances = [makeCallback(), makeCallback(), makeCallback(), makeCallback()];
+	const held: Array<unknown> = [];
+	history.hashes.forEach((hash, step) => {
+		try {
+			const result: unknown = æ(functionData(hash, instances[hash.fn]));
+			observe("hash", {
+				step,
+				sameAs: held.flatMap((earlier, at) => (earlier === result ? [at] : [])),
+			} satisfies FunctionObservation);
+			held.push(result);
+		} catch (error) {
+			observe("hash", { step, error: messageOf(error) } satisfies FunctionObservation);
+			held.push(undefined);
+		}
+	});
+}
+
+const L8 = "different function instances, different references";
+
+function checkFunctionIdentity(
+	history: FunctionHistory,
+	trace: ReadonlyArray<Observation>,
+	expected: FunctionExpected,
+): Verdict {
+	for (const observation of trace) {
+		if (observation.checkpoint !== "hash") continue;
+		const hash = observation.value as FunctionObservation;
+		if (hash.error !== undefined) {
+			return violation("hash", `æ threw on a function value in identity mode at step ${hash.step}`, L8, {
+				actual: hash.error,
+				expected: "a reference",
+			});
+		}
+		const shared = (hash.sameAs ?? []).filter((at) => expected.distinct[hash.step].includes(at));
+		if (shared.length > 0) {
+			return violation(
+				"hash",
+				`step ${hash.step} shares a reference with step ${shared[0]}, whose data holds a different function instance`,
+				L8,
+				{ actual: hash.sameAs, expected: [] },
+			);
+		}
+	}
+	return pass;
+}
+
+const TWO_CLOSURES = "two closures of one source in equal records";
+
+oracleProperty({
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-function-identity",
+	law: {
+		statement:
+			'With functions: "identity", for every two data that differ only in which function instance they hold, æ returns different references.',
+		authority:
+			'README.md:11 and README.md:41-44 ("Use identity when hashed data may contain closures — same-source closures can capture different values and must not compare equal"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+		limits:
+			'Source mode is not covered: it may be removed. Instances all come from one factory, so all share one source text. Every result is held; no gc or destroy().',
+	},
+	histories: {
+		arbitrary: fc.record({ hashes: fc.array(functionHash, { minLength: 1, maxLength: 6 }) }),
+		states: [DIFFERENT_INSTANCES],
+		runs: 15,
+		fixedSeeds: [20261209],
+		bases: 1,
+		constructed: [
+			{
+				name: TWO_CLOSURES,
+				enters: [DIFFERENT_INSTANCES],
+				build: (): FunctionHistory => ({
+					hashes: [
+						{ fn: 0, wrap: "record", leaf: "x" },
+						{ fn: 1, wrap: "record", leaf: "x" },
+						{ fn: 0, wrap: "nested", leaf: 1 },
+						{ fn: 2, wrap: "nested", leaf: 1 },
+					],
+				}),
+			},
+		],
+	},
+	model: functionModel,
+	reached: (history: FunctionHistory) =>
+		history.hashes.some((hash, index) => history.hashes.slice(0, index).some((earlier) => sameButFunction(earlier, hash)))
+			? [DIFFERENT_INSTANCES]
+			: [],
+	driver: functionDriver,
+	check: checkFunctionIdentity,
+	calibrations: [
+		{
+			name: "two closures of one source share a reference",
+			law: L8,
+			history: { constructed: TWO_CLOSURES },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "hash" && (observation.value as FunctionObservation).step === 1
+						? { checkpoint: "hash", value: { step: 1, sameAs: [0] } }
+						: observation,
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- input validation
+
+// Every kind of top-level input, built by the driver from its tag because
+// most are not observation data. A record is a plain object or one with a
+// null prototype; a tuple is an Array.
+const INPUT_KINDS = [
+	"null",
+	"undefined",
+	"number",
+	"NaN",
+	"string",
+	"bigint",
+	"boolean",
+	"symbol",
+	"function",
+	"Date",
+	"Map",
+	"Set",
+	"RegExp",
+	"Error",
+	"Promise",
+	"Uint8Array",
+	"boxed number",
+	"class instance",
+	"null-prototype record",
+	"record with a string constructor key",
+	"record with a function constructor key",
+	"record with an object constructor key",
+] as const;
+
+type InputKind = (typeof INPUT_KINDS)[number];
+
+interface InputHistory {
+	kind: InputKind;
+}
+
+class Point {
+	x = 1;
+}
+
+function inputOf(kind: InputKind): unknown {
+	switch (kind) {
+		case "null":
+			return null;
+		case "undefined":
+			return undefined;
+		case "number":
+			return 1;
+		case "NaN":
+			return Number.NaN;
+		case "string":
+			return "x";
+		case "bigint":
+			return 1n;
+		case "boolean":
+			return true;
+		case "symbol":
+			return Symbol("x");
+		case "function":
+			return makeCallback();
+		case "Date":
+			return new Date(0);
+		case "Map":
+			return new Map();
+		case "Set":
+			return new Set();
+		case "RegExp":
+			return /x/;
+		case "Error":
+			return new Error("x");
+		case "Promise":
+			return Promise.resolve(1);
+		case "Uint8Array":
+			return new Uint8Array(1);
+		case "boxed number":
+			return Object(1);
+		case "class instance":
+			return new Point();
+		case "null-prototype record": {
+			const record = Object.create(null) as Record<string, unknown>;
+			record.a = 1;
+			return record;
+		}
+		case "record with a string constructor key":
+			return { constructor: "x" };
+		case "record with a function constructor key":
+			return { constructor: makeCallback() };
+		case "record with an object constructor key":
+			return { constructor: { a: 1 } };
+	}
+}
+
+type InputOutcome = "returned it" | "returned" | "TypeError";
+
+interface InputObservation {
+	outcome: InputOutcome | string;
+}
+
+// A null-prototype object is a record, and so is a plain object with an own
+// `constructor` key: README.md:54 says "Accepts objects".
+function inputModel(history: InputHistory): InputOutcome {
+	if (history.kind === "null" || history.kind === "undefined") return "returned it";
+	if (history.kind === "null-prototype record" || history.kind.startsWith("record with")) return "returned";
+	return "TypeError";
+}
+
+function inputDriver(history: InputHistory, observe: (checkpoint: string, value: unknown) => void): void {
+	const [æ] = createHaesh({ functions: "identity" });
+	const input = inputOf(history.kind);
+	try {
+		const result: unknown = æ(input as ObjectValue);
+		observe("call", { outcome: result === input ? "returned it" : "returned" } satisfies InputObservation);
+	} catch (error) {
+		observe("call", {
+			outcome: error instanceof TypeError ? "TypeError" : messageOf(error),
+		} satisfies InputObservation);
+	}
+}
+
+const L9 = "input validation";
+
+function checkInput(history: InputHistory, trace: ReadonlyArray<Observation>, expected: InputOutcome): Verdict {
+	const outcome = (trace.find((entry) => entry.checkpoint === "call")?.value as InputObservation | undefined)?.outcome;
+	if (outcome === expected) return pass;
+	return violation("call", `æ on a top-level ${history.kind} did not give ${expected}`, L9, {
+		actual: outcome ?? null,
+		expected,
+	});
+}
+
+oracleProperty({
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-input-validation",
+	law: {
+		statement:
+			"For every top-level null or undefined, æ returns it; for every other top-level input that is not a record or a tuple, æ throws a TypeError. A null-prototype object counts as a record, and so does a plain object with an own `constructor` key.",
+		authority:
+			'README.md:54 ("null and undefined pass through. Anything else throws a TypeError"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+		limits:
+			"Top-level inputs only, one call per fresh instance, with functions: \"identity\". Array subclasses and proxies are not covered.",
+	},
+	histories: INPUT_KINDS.map((kind): InputHistory => ({ kind })),
+	label: (history) => history.kind,
+	model: inputModel,
+	driver: inputDriver,
+	check: checkInput,
+	calibrations: [
+		{
+			name: "a Date is accepted as a record",
+			law: L9,
+			history: { enumerated: "Date" },
+			corrupt: () => [{ checkpoint: "call", value: { outcome: "returned" } }],
+		},
+		{
+			name: "null throws instead of passing through",
+			law: L9,
+			history: { enumerated: "null" },
+			corrupt: () => [{ checkpoint: "call", value: { outcome: "TypeError" } }],
+		},
+	],
+});
+
+// ---------------------------------------------------------------- sortArrays order
+
+// Each history hashes tuples of a few leaves, some with one nested tuple, and
+// holds every result. The plan's item order is the input's order.
+type OrderLeaf = "x" | "y" | 0;
+type OrderTuple = Array<OrderLeaf | Array<OrderLeaf>>;
+
+interface OrderHistory {
+	sortArrays: boolean | undefined;
+	tuples: Array<OrderTuple>;
+}
+
+const orderLeaf = fc.constantFrom<OrderLeaf>("x", "y", 0);
+const orderTuple: fc.Arbitrary<OrderTuple> = fc.array(
+	fc.oneof(
+		{ arbitrary: orderLeaf, weight: 3 },
+		{ arbitrary: fc.array(orderLeaf, { maxLength: 3 }), weight: 1 },
+	),
+	{ maxLength: 3 },
+);
+
+interface OrderExpected {
+	sortArrays: boolean;
+	/** The canonical value owed for each hash: under sortArrays, the order its multiset was first seen in. */
+	values: Array<unknown>;
+	/** For each hash, the earlier hashes with the same members as a multiset. */
+	sameMembers: Array<Array<number>>;
+	/** For each hash, the earlier hashes with the same items in the same order. */
+	sameOrder: Array<Array<number>>;
+}
+
+// First seen is a walk in input order: children before their parent, left to
+// right, as each tuple is canonicalized. A multiset seen before, nested or at
+// top level, keeps the order it was first seen in.
+function orderModel(history: OrderHistory): OrderExpected {
+	const sortArrays = history.sortArrays === true;
+	const firstSeen = new Map<string, unknown>();
+	const canonical = (value: unknown): unknown => {
+		if (!Array.isArray(value)) return value;
+		const items = value.map(canonical);
+		if (!sortArrays) return items;
+		const members = structuralKey(items, true);
+		if (!firstSeen.has(members)) firstSeen.set(members, items);
+		return firstSeen.get(members);
+	};
+	const earlierWith = (key: (tuple: OrderTuple) => string) =>
+		history.tuples.map((tuple, index) =>
+			history.tuples.slice(0, index).flatMap((earlier, at) => (key(earlier) === key(tuple) ? [at] : [])),
+		);
+	return {
+		sortArrays,
+		values: history.tuples.map(canonical),
+		sameMembers: earlierWith((tuple) => structuralKey(tuple, true)),
+		sameOrder: earlierWith((tuple) => structuralKey(tuple, false)),
+	};
+}
+
+interface OrderObservation {
+	step: number;
+	error?: string;
+	sameAs?: Array<number>;
+	value?: unknown;
+}
+
+function orderDriver(history: OrderHistory, observe: (checkpoint: string, value: unknown) => void): void {
+	const options: CreateOptions = { functions: "identity" };
+	if (history.sortArrays !== undefined) options.sortArrays = history.sortArrays;
+	const [æ] = createHaesh(options);
+	const held: Array<unknown> = [];
+	history.tuples.forEach((tuple, step) => {
+		try {
+			const input = tuple.map((item) => (Array.isArray(item) ? [...item] : item));
+			const result: unknown = æ(input as ArrayValue);
+			observe("hash", {
+				step,
+				sameAs: held.flatMap((earlier, at) => (earlier === result ? [at] : [])),
+				value: snapshot(result),
+			} satisfies OrderObservation);
+			held.push(result);
+		} catch (error) {
+			observe("hash", { step, error: messageOf(error) } satisfies OrderObservation);
+			held.push(undefined);
+		}
+	});
+}
+
+const L11 = "sortArrays order";
+
+function sameList(a: ReadonlyArray<number>, b: ReadonlyArray<number>): boolean {
+	return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+// Under sortArrays: one instance per multiset, in the order first seen. Off:
+// a tuple never shares an instance with an earlier tuple of the same members
+// in another order.
+function checkOrder(history: OrderHistory, trace: ReadonlyArray<Observation>, expected: OrderExpected): Verdict {
+	for (const observation of trace) {
+		if (observation.checkpoint !== "hash") continue;
+		const hash = observation.value as OrderObservation;
+		if (hash.sameAs === undefined) continue;
+		if (expected.sortArrays) {
+			if (!sameList(hash.sameAs, expected.sameMembers[hash.step])) {
+				return violation("hash", `under sortArrays, step ${hash.step} is not the one instance of its multiset`, L11, {
+					actual: hash.sameAs,
+					expected: expected.sameMembers[hash.step],
+				});
+			}
+			if (JSON.stringify(hash.value) !== JSON.stringify(expected.values[hash.step])) {
+				return violation("hash", `under sortArrays, step ${hash.step} does not keep the order first seen`, L11, {
+					actual: hash.value,
+					expected: expected.values[hash.step],
+				});
+			}
+			continue;
+		}
+		const reordered = hash.sameAs.filter((at) => !expected.sameOrder[hash.step].includes(at));
+		if (reordered.length > 0) {
+			return violation(
+				"hash",
+				`without sortArrays, step ${hash.step} shares an instance with step ${reordered[0]}, whose items are in another order`,
+				L11,
+				{ actual: hash.sameAs, expected: expected.sameOrder[hash.step] },
+			);
+		}
+	}
+	return pass;
+}
+
+const REORDERED = "same members in another order";
+const ORDER_SORTED = 'tuples ["x", "y"], [["y", "x"], 0] and [0, ["x", "y"]] under sortArrays';
+const ORDER_UNSORTED = 'tuples ["x", "y"] and ["y", "x"] with sortArrays false';
+
+oracleProperty({
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-sort-arrays-order",
+	law: {
+		statement:
+			"With sortArrays on, for every two tuples with the same members as a multiset, æ returns one instance, whose item order is the order first seen. With sortArrays off or omitted, tuples with the same members in a different order give different instances.",
+		authority:
+			'README.md:40 ("Treat arrays as unordered multisets instead of ordered Tuples"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+		limits:
+			'Tuples of the leaves "x", "y" and 0, nested one level. Every result is held, so first seen is never forgotten; no gc or destroy(). Records are not generated here.',
+	},
+	histories: {
+		arbitrary: fc.record({
+			sortArrays: fc.constantFrom(true, false, undefined),
+			tuples: fc.array(orderTuple, { minLength: 1, maxLength: 6 }),
+		}),
+		states: [REORDERED],
+		runs: 15,
+		fixedSeeds: [20261209],
+		bases: 1,
+		constructed: [
+			{
+				name: ORDER_SORTED,
+				enters: [REORDERED],
+				build: (): OrderHistory => ({
+					sortArrays: true,
+					tuples: [["x", "y"], [["y", "x"], 0], [0, ["x", "y"]]],
+				}),
+			},
+			{
+				name: ORDER_UNSORTED,
+				enters: [REORDERED],
+				build: (): OrderHistory => ({ sortArrays: false, tuples: [["x", "y"], ["y", "x"]] }),
+			},
+		],
+	},
+	model: orderModel,
+	reached: (history: OrderHistory, trace, expected: OrderExpected) =>
+		expected.sameMembers.some((earlier, index) => earlier.some((at) => !expected.sameOrder[index].includes(at)))
+			? [REORDERED]
+			: [],
+	driver: orderDriver,
+	check: checkOrder,
+	calibrations: [
+		{
+			name: "under sortArrays the canonical tuple takes the latest order",
+			law: L11,
+			history: { constructed: ORDER_SORTED },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "hash" && (observation.value as OrderObservation).step === 2
+						? { checkpoint: "hash", value: { ...(observation.value as OrderObservation), value: [0, ["x", "y"]] } }
+						: observation,
+				),
+		},
+		{
+			name: "without sortArrays a reordered tuple shares the instance",
+			law: L11,
+			history: { constructed: ORDER_UNSORTED },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "hash" && (observation.value as OrderObservation).step === 1
+						? { checkpoint: "hash", value: { ...(observation.value as OrderObservation), sameAs: [0] } }
+						: observation,
+				),
+		},
+	],
+});
