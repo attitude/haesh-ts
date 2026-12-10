@@ -1,4 +1,7 @@
 {
   "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": { "haesh": ["./src/index.ts"] }
+  },
   "include": ["src", "tests"]
 }
