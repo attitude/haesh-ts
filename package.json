@@ -35,14 +35,18 @@
 		"docs": "cd web && bun docs",
 		"test": "bun test",
 		"typecheck": "tsc --noEmit -p tsconfig.check.json",
+		"lint": "eslint .",
 		"test:watch": "bun test --watch",
 		"test:oracle": "vitest run",
 		"test:gaps": "oracle-gaps --package . --source src/index.ts --seed 20261209 --pool forks"
 	},
 	"devDependencies": {
+		"@tanstack/eslint-plugin-oracles": "^0.0.1",
 		"@tanstack/oracles": "^0.0.5",
 		"@types/bun": "latest",
+		"@typescript-eslint/parser": "^8",
 		"dequal": "^2.0.3",
+		"eslint": "^9",
 		"fast-check": "^4",
 		"tsup": "^8.3.6",
 		"type-fest": "^4.35.0",
