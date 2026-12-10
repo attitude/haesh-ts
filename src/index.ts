@@ -231,26 +231,24 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 	}
 
 	function holdKeys(entry: NodeEntry, base: number, length: number): void {
-		let keys: KeyEntry[] | undefined;
 		for (let i = 0; i < length; i++) {
 			const value = valueStack[base + i];
 			if ((typeof value !== "object" && typeof value !== "function") || value === null) continue;
 			const key = walkKeys.get(value);
 			if (key === undefined) continue;
+			(entry.keys ??= []).push(key);
 			key.count++;
-			(keys ??= []).push(key);
 		}
-		entry.keys = keys;
 	}
 
 	function store(node: object, hash: number, length: number, base: number): NodeEntry {
 		const id = nextId++;
 		const entry = new NodeEntry(node, hash, id, length, epoch);
+		addedEntries.push(entry);
 		entry.next = table.get(hash);
 		table.set(hash, entry);
 		nodeEntries.set(node, entry);
 		if (walkKeys.size !== 0) holdKeys(entry, base, length);
-		addedEntries.push(entry);
 		out = node;
 		return entry;
 	}
@@ -259,11 +257,11 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		let entry = state.leaf_key_Map.get(key);
 		if (entry === undefined) {
 			entry = { key, token: nextId++, count: 0, ref: new WeakRef(value) };
-			state.leaf_key_Map.set(key, entry);
 			createdKeys.push(entry);
+			state.leaf_key_Map.set(key, entry);
 		} else if (entry.ref.deref() === undefined) {
-			replacedKeyEntries.push(entry);
 			replacedKeyRefs.push(entry.ref);
+			replacedKeyEntries.push(entry);
 			entry.ref = new WeakRef(value);
 		}
 		return entry;
@@ -491,8 +489,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		clearSlots(0);
 		for (let i = addedEntries.length - 1; i >= 0; i--) {
 			const entry = addedEntries[i];
-			if (entry.next === undefined) table.delete(entry.hash);
-			else table.set(entry.hash, entry.next);
+			unlink(entry);
 			const node = entry.deref();
 			if (node !== undefined) nodeEntries.delete(node);
 			releaseKeys(entry);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHaesh, type State } from "../src";
+import { createHaesh, type ObjectValue, type State } from "../src";
 
 test("records: key order does not matter, values do", () => {
 	const [æ] = createHaesh();
@@ -238,6 +238,44 @@ test("destroy throws when a leaf hook or a getter calls it during a walk", () =>
 	expect(state!.node_table.size).toBe(1);
 	expect(state!.leaf_key_Map.size).toBe(0);
 	expect(æ({ x: 1 })).toBe(held);
+});
+
+test("a stack overflow during a walk leaves no state behind", () => {
+	let state: State | undefined;
+	const [æ] = createHaesh({
+		leaf: (value: Date | Function) => (value instanceof Date ? value.getTime() : value),
+		ref: (s) => (state = s),
+	});
+	let input: ObjectValue<Date> = {};
+	for (let level = 0; level < 200_000; level++) input = { a: { at: new Date(level), level }, b: input };
+	function walkAt(depth: number): unknown {
+		return depth === 0 ? æ(input) : walkAt(depth - 1);
+	}
+	for (let depth = 0; depth < 16; depth++) {
+		expect(() => walkAt(depth)).toThrow(RangeError);
+		expect(state!.node_table.size).toBe(0);
+		expect(state!.leaf_key_Map.size).toBe(0);
+	}
+});
+
+test("an engine error between two state writes leaves no state behind", () => {
+	let state: State | undefined;
+	const [æ] = createHaesh({
+		leaf: (value: Date | Function) => (value instanceof Date ? value.getTime() : value),
+		ref: (s) => (state = s),
+	});
+	const set = WeakMap.prototype.set;
+	WeakMap.prototype.set = function (this: WeakMap<WeakKey, unknown>, key: WeakKey, value: unknown) {
+		if (typeof value === "object" && value !== null && "hash" in value) throw new RangeError("injected");
+		return set.call(this, key, value);
+	};
+	try {
+		expect(() => æ({ a: { at: new Date(1) }, b: [1] })).toThrow(RangeError);
+	} finally {
+		WeakMap.prototype.set = set;
+	}
+	expect(state!.node_table.size).toBe(0);
+	expect(state!.leaf_key_Map.size).toBe(0);
 });
 
 test("each instance hashes with its own seed", () => {
