@@ -332,6 +332,29 @@ test("crafted strings and numbers do not collide across seeds", () => {
 	}
 });
 
+test("a number crafted against a node id does not collide in records", () => {
+	const random = Math.random;
+	Math.random = () => 0.25;
+	let state: State | undefined;
+	let æ: ReturnType<typeof createHaesh>[0];
+	try {
+		[æ] = createHaesh({ ref: (s) => (state = s) });
+	} finally {
+		Math.random = random;
+	}
+	const node = æ({ id: 1 });
+	const id = state!.node_entry_Map.get(node)!.id;
+	const scrambled = Math.imul(id, 0xcc9e2d51);
+	const nodeWord = Math.imul((scrambled << 15) | (scrambled >>> 17), 0x1b873593);
+	const number = Math.imul(wordOf(nodeWord ^ (1 << 18)), inverse(0x9e3779b1)) ^ 0x40000000;
+	const inputs = family(10, node as unknown, number).map((parts) =>
+		Object.fromEntries(parts.map((part, key) => [`k${key}`, part]))
+	);
+	const kept = inputs.map((input) => æ(input as ObjectValue));
+	expect(new Set(kept).size).toBe(inputs.length);
+	expect(longestChain(state!)).toBeLessThanOrEqual(8);
+});
+
 test("a large set of distinct timestamps keeps the hash chains short", () => {
 	let state: State | undefined;
 	const [æ] = createHaesh({ ref: (s) => (state = s) });

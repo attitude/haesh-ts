@@ -83,8 +83,9 @@ function mix(hash: number, value: number): number {
 	let word = Math.imul(value, 0xcc9e2d51);
 	word = (word << 15) | (word >>> 17);
 	hash ^= Math.imul(word, 0x1b873593);
-	hash = (hash << 13) | (hash >>> 19);
-	return (Math.imul(hash, 5) + 0xe6546b64) | 0;
+	hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
+	hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+	return hash ^ (hash >>> 16);
 }
 
 function hashString(value: string, seed: number): number {
