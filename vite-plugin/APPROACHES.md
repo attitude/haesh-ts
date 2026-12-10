@@ -28,9 +28,8 @@ Considered, documented, not built:
 
 The approaches transfer to React Native cleanly — Metro's transformer *is* Babel, so the extraction below was the only prerequisite. Package layout: the bundler-agnostic runtime lives in **`haesh-react`** (comparator, jsx runtimes, hooks, react shim), the transforms in **`babel-plugin-haesh`**, and `vite-plugin-haesh` is thin Vite glue over both (its old subpaths re-export from `haesh-react`, so nothing breaks). On RN, the hybrid winner is two lines of `babel.config.js`: the preset's `jsxImportSource: "haesh-react/memo"` (E) plus `babel-plugin-haesh` with `canonicalizeHookDeps: true` (C). C′ is pointless on Metro — Babel is mandatory there, so the scoped transform wins outright.
 
-Hermes specifics, both verified at the core level:
+Hermes specifics, verified at the core level:
 
-- **Identity mode is mandatory on Hermes.** Hermes strips function source — `fn.toString()` returns `{ [bytecode] }` — so source-mode hashing would collide most functions in the app. Core now throws on sourceless functions in source mode (this also catches `.bind()` results and native functions on every engine, a latent collision fixed by the same guard). The React runtime always uses identity mode and is unaffected.
 - **Core requires `WeakRef` + `FinalizationRegistry`** — recent Hermes/RN only; re-run the core GC-reclamation test under Hermes before trusting on-device memory behavior. The economics favor RN otherwise: Fabric commits make skipped re-renders worth more, and the RN style idiom (`style={[styles.a, { opacity }]}`) is exactly the fresh-but-equal data haesh collapses. Hermes has no JIT, so re-derive the overhead table there before setting defaults.
 
 ### Build-pipeline note (what Vite actually gives you)

@@ -52,8 +52,8 @@
       "version": "0.1.0",
       "dependencies": {
         "@babel/core": "^7",
-        "babel-plugin-haesh": "file:../babel-plugin",
-        "haesh-react": "file:../react",
+        "babel-plugin-haesh": "workspace:*",
+        "haesh-react": "workspace:*",
       },
       "devDependencies": {
         "@happy-dom/global-registrator": "^15",
@@ -728,10 +728,6 @@
 
     "vite/tinyglobby": ["tinyglobby@0.2.17", "", { "dependencies": { "fdir": "^6.5.0", "picomatch": "^4.0.4" } }, "sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g=="],
 
-    "vite-plugin-haesh/babel-plugin-haesh": ["babel-plugin-haesh@file:babel-plugin", { "devDependencies": { "@babel/core": "^7", "@types/babel__core": "^7" }, "peerDependencies": { "@babel/core": "^7" } }],
-
-    "vite-plugin-haesh/haesh-react": ["haesh-react@file:react", { "dependencies": { "haesh": "file:.." }, "devDependencies": { "@happy-dom/global-registrator": "^15", "@types/react": "^19", "react": "^19", "react-dom": "^19" }, "peerDependencies": { "react": ">=18" } }],
-
     "vitest/tinyexec": ["tinyexec@1.5.1", "", {}, "sha512-ncVVchJeBcLMSNzA59tp8kx2Z6KYoQxMexzwWxBAA5NctPBN2iJxAlfRAgIGAnnTCevY3MPO0MA2aPE070LYfw=="],
 
     "vitest/tinyglobby": ["tinyglobby@0.2.17", "", { "dependencies": { "fdir": "^6.5.0", "picomatch": "^4.0.4" } }, "sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g=="],
@@ -755,8 +751,6 @@
     "glob/minimatch/brace-expansion": ["brace-expansion@2.0.1", "", { "dependencies": { "balanced-match": "^1.0.0" } }, "sha512-XnAIvQ8eM+kC6aULx6wuQiwVsnzsi9d3WxzV3FpWTGA19F621kwdbsAcFKXgKUHZWsy+mY6iL1sHTxWEFCytDA=="],
 
     "string-width-cjs/strip-ansi/ansi-regex": ["ansi-regex@5.0.1", "", {}, "sha512-quJQXlTSUGL2LH9SUXo8VwsY4soanhgo6LNSm84E1LBcE8s3O0wpdiRzyR9z/ZZJMlMWv37qOOb9pdJlMUEKFQ=="],
-
-    "vite-plugin-haesh/haesh-react/haesh": ["haesh@file:.", {}],
 
     "vite/esbuild/@esbuild/aix-ppc64": ["@esbuild/aix-ppc64@0.25.12", "", { "os": "aix", "cpu": "ppc64" }, "sha512-Hhmwd6CInZ3dwpuGTF8fJG6yoWmsToE+vYgD4nytZVxcu1ulHpUQRAB1UJ8+N1Am3Mz4+xOByoQoSZf4D+CpkA=="],
 
