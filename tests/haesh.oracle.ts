@@ -138,10 +138,12 @@ production keeps its last result alive until the next æ call. The reach
 counts show how often collection happened.
 */
 import fc from "fast-check";
-import { oracleProperty, pass, violation } from "@tanstack/oracles";
+import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
 import type { Observation, Verdict } from "@tanstack/oracles";
 import { createHaesh } from "../src/index.ts";
 import type { ArrayValue, CreateOptions, LeafKey, ObjectValue, State } from "../src/index.ts";
+
+const ORACLE_RUNS = oracleRuns(15);
 
 // ---------------------------------------------------------------- histories
 
@@ -1278,7 +1280,7 @@ const CYCLE = constructed[6].name;
 const histories = {
 	arbitrary,
 	states: STATES,
-	runs: 15,
+	runs: ORACLE_RUNS,
 	fixedSeeds: [20261209],
 	constructed,
 	bases: 1,
@@ -1946,7 +1948,7 @@ oracleProperty({
 	histories: {
 		arbitrary: fc.record({ hashes: fc.array(functionHash, { minLength: 1, maxLength: 6 }) }),
 		states: [DIFFERENT_INSTANCES],
-		runs: 15,
+		runs: ORACLE_RUNS,
 		fixedSeeds: [20261209],
 		bases: 1,
 		constructed: [
@@ -2297,7 +2299,7 @@ oracleProperty({
 			tuples: fc.array(orderTuple, { minLength: 1, maxLength: 6 }),
 		}),
 		states: [REORDERED],
-		runs: 15,
+		runs: ORACLE_RUNS,
 		fixedSeeds: [20261209],
 		bases: 1,
 		constructed: [
@@ -3250,7 +3252,7 @@ const THROWN = hookConstructed[2].name;
 const hookHistories = {
 	arbitrary: hookArbitrary,
 	states: HOOK_STATES,
-	runs: 15,
+	runs: ORACLE_RUNS,
 	fixedSeeds: [20261209],
 	constructed: hookConstructed,
 	bases: 1,
