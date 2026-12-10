@@ -224,6 +224,16 @@ test("the first child in sorted key order throws, with or without previous", () 
 	}
 });
 
+test("previous: a symbol throws before the next child is walked", () => {
+	const [æ] = createHaesh();
+	const symbol = Symbol("s") as any;
+	for (const previous of [undefined, æ({ a: "x", b: "x" })]) {
+		expect(() => æ({ a: symbol, b: new Date(0) } as any, previous)).toThrow("haesh cannot hash symbol");
+		expect(() => æ({ b: new Date(0), a: symbol } as any, previous)).toThrow("haesh cannot hash symbol");
+	}
+	expect(() => æ([symbol, new Date(0)] as any, æ(["x", "x"]))).toThrow("haesh cannot hash symbol");
+});
+
 test("æ throws when a leaf hook or a getter calls it during a walk", () => {
 	let state: State | undefined;
 	const [æ] = createHaesh({

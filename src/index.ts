@@ -532,6 +532,7 @@ export function createHaesh<Leaf extends object = Function>(
 
 	function canonWith(value: unknown, previous: unknown): unknown {
 		if (typeof value !== "object" && typeof value !== "function") {
+			if (typeof value === "symbol") hashOf(value);
 			return sameValueZero(value, previous) ? previous : value;
 		}
 		if (value === null) return value;
