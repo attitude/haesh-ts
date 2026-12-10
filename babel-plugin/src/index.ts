@@ -219,7 +219,12 @@ export default function babelPluginHaesh(
 
 					let existing: NodePath<t.ImportDeclaration> | null = null;
 					for (const stmt of programPath.get("body")) {
-						if (stmt.isImportDeclaration() && stmt.node.source.value === runtimeModule) {
+						if (
+							stmt.isImportDeclaration() &&
+							stmt.node.source.value === runtimeModule &&
+							stmt.node.importKind !== "type" &&
+							!stmt.node.specifiers.some((spec) => t.isImportNamespaceSpecifier(spec))
+						) {
 							existing = stmt;
 							break;
 						}
@@ -228,8 +233,13 @@ export default function babelPluginHaesh(
 					const already = new Set<string>();
 					if (existing) {
 						for (const spec of existing.node.specifiers) {
-							if (t.isImportSpecifier(spec) && t.isIdentifier(spec.imported)) {
-								already.add(spec.imported.name);
+							if (
+								t.isImportSpecifier(spec) &&
+								spec.importKind !== "type" &&
+								t.isIdentifier(spec.imported) &&
+								spec.imported.name === spec.local.name
+							) {
+								already.add(spec.local.name);
 							}
 						}
 					}

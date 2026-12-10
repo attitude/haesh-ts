@@ -104,6 +104,29 @@ describe("import injection", () => {
 		expect(out).toContain(`from "custom-runtime"`);
 		expect(out).not.toContain("haesh-react/runtime");
 	});
+
+	test("8c. an aliased helper import does not count as the bare helper", () => {
+		const out = run(
+			`import { __haeshCanon as C } from "haesh-react/runtime";\nexport function App(){ return <div style={{a:1}}/> }`
+		);
+		expect(out).toContain(`import { __haeshCanon as C, __haeshMemo, __haeshCanon } from "haesh-react/runtime"`);
+	});
+
+	test("8d. a type-only runtime import is not a merge target", () => {
+		const out = run(
+			`import type { Foo } from "haesh-react/runtime";\nexport function App(){ return <div style={{a:1}}/> }`
+		);
+		expect(out).toContain(`import type { Foo } from "haesh-react/runtime"`);
+		expect(out).toContain(`import { __haeshMemo, __haeshCanon } from "haesh-react/runtime"`);
+	});
+
+	test("8e. a namespace runtime import is not a merge target", () => {
+		const out = run(
+			`import * as R from "haesh-react/runtime";\nexport function App(){ return <div style={{a:1}}/> }`
+		);
+		expect(out).toContain(`import * as R from "haesh-react/runtime"`);
+		expect(out).toContain(`import { __haeshMemo, __haeshCanon } from "haesh-react/runtime"`);
+	});
 });
 
 describe("toggles", () => {
