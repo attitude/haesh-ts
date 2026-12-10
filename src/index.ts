@@ -183,11 +183,27 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 	let sortBase = 0;
 	let walking = false;
 
-	const registry = new FinalizationRegistry<NodeEntry>(function finalize(entry) {
+	const registry = new FinalizationRegistry<NodeEntry | NodeEntry[]>(function finalize(held) {
+		if (!IS_ARRAY(held)) {
+			settle(held);
+			return;
+		}
+		for (const entry of held) settle(entry);
+	});
+
+	function settle(entry: NodeEntry): void {
 		if (entry.epoch !== epoch) return;
+		if (registerAlive(entry)) return;
 		releaseKeys(entry);
 		unlink(entry);
-	});
+	}
+
+	function registerAlive(entry: NodeEntry): boolean {
+		const node = entry.deref();
+		if (node === undefined) return false;
+		registry.register(node, entry);
+		return true;
+	}
 
 	function releaseKeys(entry: NodeEntry): void {
 		const keys = entry.keys;
@@ -234,7 +250,6 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		table.set(hash, entry);
 		nodeEntries.set(node, entry);
 		if (walkKeys.size !== 0) holdKeys(entry, base, length);
-		registry.register(node, entry);
 		addedEntries.push(entry);
 		out = node;
 		return entry;
@@ -525,6 +540,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		}
 		walking = false;
 		out = undefined;
+		if (addedEntries.length !== 0) registry.register(node, addedEntries.slice());
 		if (addedEntries.length !== 0 || walkKeys.size !== 0) resetWalk();
 		if (node !== value) state.input_node_Map.set(value, node);
 		return node as ReadonlyDeep<T>;
