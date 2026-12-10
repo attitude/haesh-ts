@@ -553,3 +553,40 @@ test("previous: a getter that mutates previous does not change the result", () =
 	expect(item).toEqual([1, 2]);
 	expect(item).toBe(æ([1, 2]));
 });
+
+test("previous: sortArrays results do not depend on the hint", () => {
+	const [s] = createHaesh({ sortArrays: true, freeze: true });
+	const zeros = s([0, -0]);
+	expect(s([-0, 0], zeros)).toBe(zeros);
+	expect(s([-0, 0])).toBe(zeros);
+	const three = s([-0, 0, 1]);
+	expect(s([0, -0, 1], three)).toBe(three);
+	const set = s([1, 2, 3]);
+	expect(s([3, 1, 2], set)).toBe(set);
+	expect(s([4, 2, 1], set)).toBe(s([1, 2, 4]));
+	expect(s([1, 2, 3, 4], set)).toBe(s([4, 3, 2, 1]));
+	const nested = s({ x: [[1, 2], [3, NaN]] });
+	expect(s({ x: [[NaN, 3], [2, 1]] }, nested)).toBe(nested);
+	const records = s([{ a: [2, 1] }, { b: 1 }]);
+	expect(s([{ b: 1 }, { a: [1, 2] }], records)).toBe(records);
+	expect(s([1, 1, 2], s([1, 2, 2]))).toBe(s([2, 1, 1]));
+	expect(s([1, 1, 2])).not.toBe(s([1, 2, 2]));
+	expect(s([1, 2], s({ 0: 1, 1: 2 }))).toBe(s([2, 1]));
+	expect(s({ 0: 1, 1: 2 }, s([1, 2])) as unknown).not.toBe(s([1, 2]));
+
+	const pool: unknown[] = [0, -0, NaN, 1, "1", 1n, null, undefined, true, [1, 0], { k: [-0, 0] }];
+	let state = 7;
+	const shuffled = (items: unknown[]) =>
+		items
+			.map((item) => {
+				state = (Math.imul(state, 1103515245) + 12345) | 0;
+				return [state, item] as const;
+			})
+			.sort((a, b) => a[0] - b[0])
+			.map(([, item]) => item);
+	for (let round = 0; round < 300; round++) {
+		const items = shuffled(pool).slice(0, 1 + (round % pool.length));
+		const hint = s(shuffled(items) as ObjectValue[]);
+		expect(s(shuffled(items) as ObjectValue[], hint)).toBe(s(items.slice() as ObjectValue[]));
+	}
+});
