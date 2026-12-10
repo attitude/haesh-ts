@@ -304,7 +304,7 @@ test("crafted strings and numbers do not collide across seeds", () => {
 		["abcd", "a\u8062c\u8065"],
 		[[wordOf(7), wordOf(11)], [wordOf(7 ^ (1 << 18)), wordOf(11 ^ 0x80000000)]],
 	] as const;
-	for (const [first, second] of blocks) {
+	for (const [first, second] of [...blocks, ...blocks, ...blocks, ...blocks, ...blocks, ...blocks, ...blocks, ...blocks]) {
 		let state: State | undefined;
 		const [æ] = createHaesh({ ref: (s) => (state = s) });
 		const kept = Array.from({ length: 1024 }, (_, mask) => {

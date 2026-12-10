@@ -459,7 +459,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 				return hashString(value, seed);
 			case "number":
 				out = value;
-				return (hashNumber(value) + seed) | 0;
+				return Math.imul(hashNumber(value) ^ seed, 0x9e3779b1);
 			case "boolean":
 				out = value;
 				return value ? HASH_TRUE : HASH_FALSE;
