@@ -117,11 +117,12 @@ function hashString(value: string, seed: number): number {
 	return hash;
 }
 
-function hashNumber(value: number): number {
-	if ((value | 0) === value) return value | 0;
+function hashNumber(value: number, seed: number): number {
+	if ((value | 0) === value) return Math.imul((value | 0) ^ seed, 0x9e3779b1);
 	if (value !== value) return HASH_NAN;
 	FLOAT[0] = value;
-	return FLOAT_WORDS[0] ^ FLOAT_WORDS[1];
+	const hash = Math.imul(FLOAT_WORDS[0] ^ seed, 0x9e3779b1);
+	return Math.imul(Math.imul(hash ^ (hash >>> 15), 0x85ebca6b) ^ FLOAT_WORDS[1], 0x9e3779b1);
 }
 
 function sameValueZero(a: unknown, b: unknown): boolean {
@@ -478,7 +479,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 				return hashString(value, seed);
 			case "number":
 				out = value;
-				return Math.imul(hashNumber(value) ^ seed, 0x9e3779b1);
+				return hashNumber(value, seed);
 			case "boolean":
 				out = value;
 				return value ? HASH_TRUE : HASH_FALSE;

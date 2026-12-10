@@ -299,20 +299,36 @@ function wordOf(target: number): number {
 	return Math.imul((word >>> 15) | (word << 17), inverse(0xcc9e2d51));
 }
 
+function family<T>(bits: number, first: T, second: T): T[][] {
+	return Array.from({ length: 1 << bits }, (_, mask) =>
+		Array.from({ length: bits }, (_, bit) => ((mask >> bit) & 1 ? second : first))
+	);
+}
+
+function floatWithFold(k: number): number {
+	const words = new Uint32Array(2);
+	words[1] = 0x3ff00000 + k;
+	words[0] = words[1] ^ 0x12345678;
+	return new Float64Array(words.buffer)[0];
+}
+
 test("crafted strings and numbers do not collide across seeds", () => {
-	const blocks = [
-		["abcd", "a\u8062c\u8065"],
-		[[wordOf(7), wordOf(11)], [wordOf(7 ^ (1 << 18)), wordOf(11 ^ 0x80000000)]],
-	] as const;
-	for (const [first, second] of [...blocks, ...blocks, ...blocks, ...blocks, ...blocks, ...blocks, ...blocks, ...blocks]) {
-		let state: State | undefined;
-		const [æ] = createHaesh({ ref: (s) => (state = s) });
-		const kept = Array.from({ length: 1024 }, (_, mask) => {
-			const parts = Array.from({ length: 10 }, (_, bit) => ((mask >> bit) & 1 ? second : first));
-			return æ(typeof first === "string" ? { text: parts.join("") } : parts.flat());
-		});
-		expect(new Set(kept).size).toBe(1024);
-		expect(longestChain(state!)).toBeLessThanOrEqual(8);
+	const lanes = "abcdefghijklmnop";
+	const families: object[][] = [
+		family(10, "abcd", "a\u8062c\u8065").map((parts) => ({ text: parts.join("") })),
+		family(7, "abcd", "a\u8062c\u8065").map((parts) => ({ text: parts.join("") })),
+		family(10, lanes, "a\u8062cdefghi\u806bklmnop").map((parts) => ({ text: parts.join("") })),
+		family(10, [wordOf(7), wordOf(11)], [wordOf(7 ^ (1 << 18)), wordOf(11 ^ 0x80000000)]).map((parts) => parts.flat()),
+		Array.from({ length: 1024 }, (_, k) => ({ n: floatWithFold(k) })),
+	];
+	for (let round = 0; round < 8; round++) {
+		for (const inputs of families) {
+			let state: State | undefined;
+			const [æ] = createHaesh({ ref: (s) => (state = s) });
+			const kept = inputs.map((input) => æ(input as ObjectValue));
+			expect(new Set(kept).size).toBe(inputs.length);
+			expect(longestChain(state!)).toBeLessThanOrEqual(8);
+		}
 	}
 });
 
