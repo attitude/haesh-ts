@@ -24,10 +24,4 @@ jobs:
       - run: bun run lint
       - run: bun test ./tests/
       - run: bun run test:oracle
-      - run: bun run dist
-      - run: bunx tsc --noEmit -p . && bun run test
-        working-directory: react
-      - run: bunx tsc --noEmit -p . && bun run test
-        working-directory: babel-plugin
-      - run: bunx tsc --noEmit -p . && bun run test
-        working-directory: vite-plugin
+      - run: bun run test:packages
