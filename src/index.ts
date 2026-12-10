@@ -90,7 +90,12 @@ function mix(hash: number, value: number): number {
 function hashString(value: string): number {
 	const length = value.length;
 	let hash = 0x811c9dc5 ^ length;
-	for (let i = 0; i < length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
+	let i = 1;
+	for (; i < length; i += 2) {
+		hash = Math.imul(hash ^ (value.charCodeAt(i - 1) | (value.charCodeAt(i) << 16)), 0x9e3779b1);
+		hash ^= hash >>> 15;
+	}
+	if (i === length) hash = Math.imul(hash ^ value.charCodeAt(i - 1), 0x9e3779b1);
 	return hash;
 }
 
