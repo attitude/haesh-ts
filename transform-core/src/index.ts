@@ -1,5 +1,7 @@
 export const NO_HAESH_DIRECTIVE = "use no haesh";
 
+export const CANON_HELPER = "__haeshCanon";
+
 const DEPS_HOOK_NAMES = new Set([
 	"useEffect",
 	"useLayoutEffect",
@@ -14,13 +16,8 @@ export function isComponentName(name: string): boolean {
 	return /^[A-Z]/.test(name);
 }
 
-/** True if the function's first directive opts it out. */
-export function isFunctionOptedOut(directives: readonly string[]): boolean {
-	return directives[0] === NO_HAESH_DIRECTIVE;
-}
-
-/** True if any file-level directive opts the file out. */
-export function isFileOptedOut(directives: readonly string[]): boolean {
+/** True if any directive of a file or function body opts it out. */
+export function isOptedOut(directives: readonly string[]): boolean {
 	return directives.includes(NO_HAESH_DIRECTIVE);
 }
 
@@ -50,6 +47,11 @@ export interface OtherCallee {
 }
 
 export type Callee = IdentifierCallee | MemberCallee | OtherCallee;
+
+/** True for a call of the canonicalization helper, which needs no second wrap. */
+export function isCanonHelperCall(callee: Callee): boolean {
+	return callee.type === "identifier" && callee.name === CANON_HELPER;
+}
 
 /** True for a bare `useX(...)` or `React.useX(...)` call of a hook that takes a deps array. */
 export function isDepsHookCall(callee: Callee): boolean {

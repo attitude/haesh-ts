@@ -1,9 +1,10 @@
 import { types as t, type NodePath, type PluginObj, type PluginPass } from "@babel/core";
 import {
+	CANON_HELPER,
+	isCanonHelperCall,
 	isComponentName,
 	isDepsHookCall,
-	isFileOptedOut,
-	isFunctionOptedOut,
+	isOptedOut,
 	isPrimitiveLiteral,
 	type Callee,
 	type LiteralKind,
@@ -25,11 +26,11 @@ interface HaeshState extends PluginPass {
 	haeshFileDisabled: boolean;
 }
 
-/** True if a function's block body starts with the `"use no haesh"` directive. */
+/** True if a function's block body has the `"use no haesh"` directive. */
 function fnHasNoHaesh(node: t.Function): boolean {
 	const body = (node as { body?: t.Node }).body;
 	if (!body || !t.isBlockStatement(body)) return false;
-	return isFunctionOptedOut(body.directives.map((d) => d.value.value));
+	return isOptedOut(body.directives.map((d) => d.value.value));
 }
 
 function literalKind(node: t.Node): LiteralKind | null {
@@ -86,7 +87,7 @@ function hasJsx(fnPath: NodePath): boolean {
 const memoCall = (expr: t.Expression) =>
 	t.callExpression(t.identifier("__haeshMemo"), [expr]);
 const canonCall = (expr: t.Expression) =>
-	t.callExpression(t.identifier("__haeshCanon"), [expr]);
+	t.callExpression(t.identifier(CANON_HELPER), [expr]);
 
 function markModified(state: HaeshState): void {
 	(state.file.metadata as Record<string, unknown>).haeshModified = true;
@@ -204,7 +205,7 @@ export default function babelPluginHaesh(
 		visitor: {
 			Program: {
 				enter(programPath, state) {
-					state.haeshFileDisabled = isFileOptedOut(
+					state.haeshFileDisabled = isOptedOut(
 						programPath.node.directives.map((d) => d.value.value)
 					);
 					if (state.haeshFileDisabled || !doMemo) return;
@@ -214,7 +215,7 @@ export default function babelPluginHaesh(
 					if (!state.haeshUsedMemo && !state.haeshUsedCanon) return;
 					const names: string[] = [];
 					if (state.haeshUsedMemo) names.push("__haeshMemo");
-					if (state.haeshUsedCanon) names.push("__haeshCanon");
+					if (state.haeshUsedCanon) names.push(CANON_HELPER);
 
 					let existing: NodePath<t.ImportDeclaration> | null = null;
 					for (const stmt of programPath.get("body")) {
@@ -286,6 +287,7 @@ export default function babelPluginHaesh(
 				for (const elPath of lastPath.get("elements")) {
 					const el = elPath.node;
 					if (!el || isPrimitiveLiteral(literalKind(el))) continue;
+					if (t.isCallExpression(el) && isCanonHelperCall(toCallee(el.callee))) continue;
 					(elPath as NodePath<t.Expression>).replaceWith(canonCall(el as t.Expression));
 					changed = true;
 				}

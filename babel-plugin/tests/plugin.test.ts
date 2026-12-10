@@ -165,6 +165,12 @@ describe("hook-deps canonicalization", () => {
 		const out = run(`function C(){ useMemo(cb, [a.b, f(), {x:1}]) }`, deps);
 		expect(canonCount(out)).toBe(3);
 	});
+
+	test("15b. a second run leaves already canonicalized deps unchanged", () => {
+		const first = run(`function C(){ useEffect(cb, [a]) }`, deps);
+		expect(canonCount(first)).toBe(1);
+		expect(run(first!, deps)).toBeNull();
+	});
 });
 
 describe("directive escape hatches", () => {
@@ -186,6 +192,16 @@ describe("directive escape hatches", () => {
 		expect(out).not.toContain("__haeshMemo(function A");
 		expect(out).toContain("__haeshMemo(function B");
 		expect(canonCount(out)).toBe(2);
+	});
+
+	test("17b. component-level directive after another directive still skips that component", () => {
+		const out = run(
+			`export function A(){ "use strict"; "use no haesh"; return <div style={{a:1}} /> }\n` +
+				`export function B(){ return <div style={{b:2}} /> }`,
+			all
+		);
+		expect(out).not.toContain("__haeshMemo(function A");
+		expect(canonCount(out)).toBe(1);
 	});
 });
 

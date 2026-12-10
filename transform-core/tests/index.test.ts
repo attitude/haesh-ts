@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+	isCanonHelperCall,
 	isComponentName,
 	isDepsHookCall,
-	isFileOptedOut,
-	isFunctionOptedOut,
+	isOptedOut,
 	isPrimitiveLiteral,
 	type LiteralKind,
 } from "../src/index.ts";
@@ -16,18 +16,21 @@ describe("isComponentName", () => {
 	});
 });
 
-describe("isFunctionOptedOut", () => {
-	test("checks the first directive only", () => {
-		expect(isFunctionOptedOut(["use no haesh"])).toBe(true);
-		expect(isFunctionOptedOut(["use strict", "use no haesh"])).toBe(false);
-		expect(isFunctionOptedOut([])).toBe(false);
+describe("isOptedOut", () => {
+	test("checks every directive", () => {
+		expect(isOptedOut(["use no haesh"])).toBe(true);
+		expect(isOptedOut(["use strict", "use no haesh"])).toBe(true);
+		expect(isOptedOut(["use strict"])).toBe(false);
+		expect(isOptedOut([])).toBe(false);
 	});
 });
 
-describe("isFileOptedOut", () => {
-	test("checks any directive", () => {
-		expect(isFileOptedOut(["use strict", "use no haesh"])).toBe(true);
-		expect(isFileOptedOut([])).toBe(false);
+describe("isCanonHelperCall", () => {
+	test("identifier __haeshCanon only", () => {
+		expect(isCanonHelperCall({ type: "identifier", name: "__haeshCanon" })).toBe(true);
+		expect(isCanonHelperCall({ type: "identifier", name: "__haeshMemo" })).toBe(false);
+		expect(isCanonHelperCall({ type: "member", computed: false, objectName: "x", propertyName: "__haeshCanon" })).toBe(false);
+		expect(isCanonHelperCall({ type: "other" })).toBe(false);
 	});
 });
 
