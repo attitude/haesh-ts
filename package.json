@@ -57,6 +57,8 @@
 	},
 	"workspaces": [
 		"web",
-		"vite-plugin"
+		"vite-plugin",
+		"react",
+		"babel-plugin"
 	]
 }

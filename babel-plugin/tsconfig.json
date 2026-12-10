@@ -1,0 +1,13 @@
+{
+	"compilerOptions": {
+		"target": "ESNext",
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"customConditions": ["typescript"],
+		"strict": true,
+		"skipLibCheck": true,
+		"types": ["bun-types"],
+		"allowImportingTsExtensions": true,
+		"noEmit": true
+	}
+}

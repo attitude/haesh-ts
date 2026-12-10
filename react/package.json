@@ -1,0 +1,28 @@
+{
+	"name": "haesh-react",
+	"version": "0.1.0",
+	"license": "MIT",
+	"description": "Bundler-agnostic haesh React runtime: canonicalizing JSX runtimes, memo comparator, hooks, react shim",
+	"type": "module",
+	"exports": {
+		".": "./src/runtime.ts",
+		"./runtime": "./src/runtime.ts",
+		"./jsx-runtime": "./src/jsx-runtime.ts",
+		"./jsx-dev-runtime": "./src/jsx-dev-runtime.ts",
+		"./memo/jsx-runtime": "./src/jsx-runtime-memo.ts",
+		"./memo/jsx-dev-runtime": "./src/jsx-dev-runtime-memo.ts",
+		"./hooks": "./src/hooks.ts",
+		"./react": "./src/react-shim.ts"
+	},
+	"scripts": { "test": "bun test" },
+	"dependencies": {
+		"haesh": "file:.."
+	},
+	"peerDependencies": { "react": ">=18" },
+	"devDependencies": {
+		"@types/react": "^19",
+		"react": "^19",
+		"react-dom": "^19",
+		"@happy-dom/global-registrator": "^15"
+	}
+}

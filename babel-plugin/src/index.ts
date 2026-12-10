@@ -1,0 +1,306 @@
+import { types as t, type NodePath, type PluginObj, type PluginPass } from "@babel/core";
+
+export interface HaeshBabelOptions {
+	memo?: boolean; // default false — wrap top-level JSX components in __haeshMemo
+	canonicalizeJsxProps?: boolean; // default false — wrap JSX object/array literal attrs
+	canonicalizeHookDeps?: boolean; // default false — wrap non-primitive hook dep elements
+	runtimeModule?: string; // default "haesh-react/runtime" — import source for helpers
+}
+
+// Per-file state lives on the PluginPass so one plugin instance can transform
+// many files without leaking flags between them. `haeshModified` is mirrored to
+// file metadata so transformSync callers can tell whether anything changed.
+interface HaeshState extends PluginPass {
+	haeshUsedMemo: boolean;
+	haeshUsedCanon: boolean;
+	haeshFileDisabled: boolean;
+}
+
+const HOOK_NAMES = new Set([
+	"useEffect",
+	"useLayoutEffect",
+	"useInsertionEffect",
+	"useMemo",
+	"useCallback",
+	"useImperativeHandle",
+]);
+
+function isUpper(name: string): boolean {
+	return /^[A-Z]/.test(name);
+}
+
+/** True if a function's block body starts with the `"use no haesh"` directive. */
+function fnHasNoHaesh(node: t.Function): boolean {
+	const body = (node as { body?: t.Node }).body;
+	if (!body || !t.isBlockStatement(body)) return false;
+	const directives = body.directives;
+	return directives.length > 0 && directives[0].value.value === "use no haesh";
+}
+
+/** True if any enclosing function carries the `"use no haesh"` directive. */
+function enclosingNoHaesh(path: NodePath): boolean {
+	let fn = path.getFunctionParent();
+	while (fn) {
+		if (fnHasNoHaesh(fn.node)) return true;
+		fn = fn.getFunctionParent();
+	}
+	return false;
+}
+
+function isPrimitiveLiteral(node: t.Node): boolean {
+	return (
+		t.isStringLiteral(node) ||
+		t.isNumericLiteral(node) ||
+		t.isBooleanLiteral(node) ||
+		t.isNullLiteral(node) ||
+		t.isBigIntLiteral(node)
+	);
+}
+
+/** Hook name for a bare `useX(...)` or `React.useX(...)` callee, else null. */
+function calleeHookName(callee: t.Node): string | null {
+	if (t.isIdentifier(callee)) return callee.name;
+	if (
+		t.isMemberExpression(callee) &&
+		!callee.computed &&
+		t.isIdentifier(callee.object) &&
+		callee.object.name === "React" &&
+		t.isIdentifier(callee.property)
+	) {
+		return callee.property.name;
+	}
+	return null;
+}
+
+/** True if the function's body contains (or is) a JSXElement or JSXFragment. */
+function hasJsx(fnPath: NodePath): boolean {
+	const body = (fnPath.node as { body?: t.Node }).body;
+	if (body && (t.isJSXElement(body) || t.isJSXFragment(body))) return true;
+	let found = false;
+	fnPath.traverse({
+		JSXElement(p) {
+			found = true;
+			p.stop();
+		},
+		JSXFragment(p) {
+			found = true;
+			p.stop();
+		},
+	});
+	return found;
+}
+
+const memoCall = (expr: t.Expression) =>
+	t.callExpression(t.identifier("__haeshMemo"), [expr]);
+const canonCall = (expr: t.Expression) =>
+	t.callExpression(t.identifier("__haeshCanon"), [expr]);
+
+function markModified(state: HaeshState): void {
+	(state.file.metadata as Record<string, unknown>).haeshModified = true;
+}
+
+function markMemo(state: HaeshState): void {
+	state.haeshUsedMemo = true;
+	markModified(state);
+}
+
+function markCanon(state: HaeshState): void {
+	state.haeshUsedCanon = true;
+	markModified(state);
+}
+
+function wrapFunctionDeclaration(
+	declPath: NodePath<t.FunctionDeclaration>,
+	state: HaeshState
+): void {
+	const node = declPath.node;
+	if (!node.id || !isUpper(node.id.name)) return;
+	if (node.async || node.generator) return;
+	if (fnHasNoHaesh(node)) return;
+	if (!hasJsx(declPath)) return;
+	const fnExpr = t.functionExpression(
+		node.id,
+		node.params,
+		node.body,
+		node.generator,
+		node.async
+	);
+	declPath.replaceWith(
+		t.variableDeclaration("const", [
+			t.variableDeclarator(t.identifier(node.id.name), memoCall(fnExpr)),
+		])
+	);
+	markMemo(state);
+}
+
+function wrapVariableDeclaration(
+	declPath: NodePath<t.VariableDeclaration>,
+	state: HaeshState
+): void {
+	for (const declaratorPath of declPath.get("declarations")) {
+		const d = declaratorPath.node;
+		if (!t.isIdentifier(d.id) || !isUpper(d.id.name)) continue;
+		const init = d.init;
+		if (!init) continue;
+		// Only wrap direct function definitions — skip CallExpression (memo/forwardRef/HOCs).
+		if (!t.isArrowFunctionExpression(init) && !t.isFunctionExpression(init)) continue;
+		if (init.async || (init as t.FunctionExpression).generator) continue;
+		if (fnHasNoHaesh(init)) continue;
+		const initPath = declaratorPath.get("init") as NodePath<t.Expression>;
+		if (!hasJsx(initPath)) continue;
+		initPath.replaceWith(memoCall(init));
+		markMemo(state);
+	}
+}
+
+function wrapDefaultExport(
+	stmt: NodePath<t.ExportDefaultDeclaration>,
+	state: HaeshState
+): void {
+	const decl = stmt.node.declaration;
+	if (!t.isFunctionDeclaration(decl)) return;
+	if (decl.id && !isUpper(decl.id.name)) return;
+	if (decl.async || decl.generator) return;
+	if (fnHasNoHaesh(decl)) return;
+	const declPath = stmt.get("declaration") as NodePath;
+	if (!hasJsx(declPath)) return;
+	const fnExpr = t.functionExpression(
+		decl.id ?? null,
+		decl.params,
+		decl.body,
+		decl.generator,
+		decl.async
+	);
+	declPath.replaceWith(memoCall(fnExpr));
+	markMemo(state);
+}
+
+function handleTopLevel(stmt: NodePath, state: HaeshState): void {
+	if (stmt.isFunctionDeclaration()) {
+		wrapFunctionDeclaration(stmt, state);
+	} else if (stmt.isVariableDeclaration()) {
+		wrapVariableDeclaration(stmt, state);
+	} else if (stmt.isExportNamedDeclaration() && stmt.node.declaration) {
+		const declPath = stmt.get("declaration") as NodePath;
+		if (declPath.isFunctionDeclaration()) {
+			wrapFunctionDeclaration(declPath, state);
+		} else if (declPath.isVariableDeclaration()) {
+			wrapVariableDeclaration(declPath, state);
+		}
+	} else if (stmt.isExportDefaultDeclaration()) {
+		wrapDefaultExport(stmt, state);
+	}
+}
+
+export default function babelPluginHaesh(
+	_api: unknown,
+	options: HaeshBabelOptions = {}
+): PluginObj<HaeshState> {
+	const doMemo = options.memo ?? false;
+	const doCanon = options.canonicalizeJsxProps ?? false;
+	const doHookDeps = options.canonicalizeHookDeps ?? false;
+	const runtimeModule = options.runtimeModule ?? "haesh-react/runtime";
+
+	return {
+		name: "babel-plugin-haesh",
+		pre() {
+			this.haeshUsedMemo = false;
+			this.haeshUsedCanon = false;
+			this.haeshFileDisabled = false;
+		},
+		visitor: {
+			Program: {
+				enter(programPath, state) {
+					// File-level escape hatch.
+					if (
+						programPath.node.directives.some((d) => d.value.value === "use no haesh")
+					) {
+						state.haeshFileDisabled = true;
+						programPath.stop();
+						return;
+					}
+					if (!doMemo) return;
+					for (const stmt of programPath.get("body")) handleTopLevel(stmt, state);
+				},
+				exit(programPath, state) {
+					if (!state.haeshUsedMemo && !state.haeshUsedCanon) return;
+					const names: string[] = [];
+					if (state.haeshUsedMemo) names.push("__haeshMemo");
+					if (state.haeshUsedCanon) names.push("__haeshCanon");
+
+					let existing: NodePath<t.ImportDeclaration> | null = null;
+					for (const stmt of programPath.get("body")) {
+						if (stmt.isImportDeclaration() && stmt.node.source.value === runtimeModule) {
+							existing = stmt;
+							break;
+						}
+					}
+
+					const already = new Set<string>();
+					if (existing) {
+						for (const spec of existing.node.specifiers) {
+							if (t.isImportSpecifier(spec) && t.isIdentifier(spec.imported)) {
+								already.add(spec.imported.name);
+							}
+						}
+					}
+
+					const toAdd = names.filter((n) => !already.has(n));
+					if (toAdd.length === 0) return;
+					const specifiers = toAdd.map((n) =>
+						t.importSpecifier(t.identifier(n), t.identifier(n))
+					);
+					if (existing) {
+						existing.node.specifiers.push(...specifiers);
+					} else {
+						programPath.node.body.unshift(
+							t.importDeclaration(specifiers, t.stringLiteral(runtimeModule))
+						);
+					}
+				},
+			},
+			JSXAttribute(attrPath, state) {
+				if (!doCanon || state.haeshFileDisabled) return;
+				if (enclosingNoHaesh(attrPath)) return;
+				const nameNode = attrPath.node.name;
+				const attrName = t.isJSXNamespacedName(nameNode)
+					? nameNode.name.name
+					: nameNode.name;
+				if (attrName === "key" || attrName === "ref") return;
+				const value = attrPath.node.value;
+				if (!value || !t.isJSXExpressionContainer(value)) return;
+				const expr = value.expression;
+				if (!t.isObjectExpression(expr) && !t.isArrayExpression(expr)) return;
+				const exprPath = (attrPath.get("value") as NodePath).get(
+					"expression"
+				) as NodePath<t.Expression>;
+				exprPath.replaceWith(canonCall(expr));
+				markCanon(state);
+			},
+			// Canonicalize non-primitive hook dependency array elements.
+			CallExpression(callPath, state) {
+				if (!doHookDeps || state.haeshFileDisabled) return;
+				if (enclosingNoHaesh(callPath)) return;
+				const name = calleeHookName(callPath.node.callee);
+				if (!name || !HOOK_NAMES.has(name)) return;
+				const args = callPath.node.arguments;
+				if (args.length === 0) return;
+				const last = args[args.length - 1];
+				if (!t.isArrayExpression(last)) return;
+				// Leave the whole array untouched if it contains a spread element.
+				if (last.elements.some((el) => el != null && t.isSpreadElement(el))) return;
+				const lastPath = callPath.get(
+					`arguments.${args.length - 1}`
+				) as NodePath<t.ArrayExpression>;
+				let changed = false;
+				for (const elPath of lastPath.get("elements")) {
+					const el = elPath.node;
+					if (!el || isPrimitiveLiteral(el)) continue;
+					(elPath as NodePath<t.Expression>).replaceWith(canonCall(el as t.Expression));
+					changed = true;
+				}
+				if (changed) markCanon(state);
+			},
+		},
+	};
+}

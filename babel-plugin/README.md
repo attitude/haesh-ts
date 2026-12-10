@@ -1,0 +1,17 @@
+# babel-plugin-haesh
+
+Babel plugin for [haesh](../README.md) auto-memoization: wraps top-level JSX components in `__haeshMemo`, canonicalizes JSX object/array literal props and hook dependency arrays. `"use no haesh"` (file or function directive) opts out. Sets `metadata.haeshModified` when the file changed.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `memo` | `false` | wrap capitalized top-level JSX components in `__haeshMemo(...)` |
+| `canonicalizeJsxProps` | `false` | wrap JSX object/array literal attributes in `__haeshCanon(...)` |
+| `canonicalizeHookDeps` | `false` | wrap non-primitive hook dep array elements in `__haeshCanon(...)` |
+| `runtimeModule` | `"haesh-react/runtime"` | import source for the injected helpers |
+
+```js
+// babel.config.js
+module.exports = {
+	plugins: [["babel-plugin-haesh", { canonicalizeHookDeps: true }]],
+};
+```

@@ -17,7 +17,8 @@
 	"scripts": { "test": "bun test" },
 	"dependencies": {
 		"@babel/core": "^7",
-		"haesh": "file:.."
+		"babel-plugin-haesh": "file:../babel-plugin",
+		"haesh-react": "file:../react"
 	},
 	"peerDependencies": { "react": ">=18" },
 	"devDependencies": {

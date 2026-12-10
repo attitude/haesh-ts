@@ -24,12 +24,21 @@ Considered, documented, not built:
 - **Data-boundary canonicalization** — canonicalize at fetch/store/selector edges (e.g. a TanStack Query `select`, a Redux selector). Architecturally the cleanest place (stability at the source), but it is app integration, not a plugin transform. H is its React-local special case.
 - **Pairing with React Compiler** — the compiler already solves callbacks and value memoization with real analysis; haesh would only add cross-instance structural sharing. If the compiler is available, use it and haesh becomes a data-layer tool, not a render-layer one.
 
+### React Native (Metro/Hermes)
+
+The approaches transfer to React Native cleanly — Metro's transformer *is* Babel, so the extraction below was the only prerequisite. Package layout: the bundler-agnostic runtime lives in **`haesh-react`** (comparator, jsx runtimes, hooks, react shim), the transforms in **`babel-plugin-haesh`**, and `vite-plugin-haesh` is thin Vite glue over both (its old subpaths re-export from `haesh-react`, so nothing breaks). On RN, the hybrid winner is two lines of `babel.config.js`: the preset's `jsxImportSource: "haesh-react/memo"` (E) plus `babel-plugin-haesh` with `canonicalizeHookDeps: true` (C). C′ is pointless on Metro — Babel is mandatory there, so the scoped transform wins outright.
+
+Hermes specifics, both verified at the core level:
+
+- **Identity mode is mandatory on Hermes.** Hermes strips function source — `fn.toString()` returns `{ [bytecode] }` — so source-mode hashing would collide most functions in the app. Core now throws on sourceless functions in source mode (this also catches `.bind()` results and native functions on every engine, a latent collision fixed by the same guard). The React runtime always uses identity mode and is unaffected.
+- **Core requires `WeakRef` + `FinalizationRegistry`** — recent Hermes/RN only; re-run the core GC-reclamation test under Hermes before trusting on-device memory behavior. The economics favor RN otherwise: Fabric commits make skipped re-renders worth more, and the RN style idiom (`style={[styles.a, { opacity }]}`) is exactly the fresh-but-equal data haesh collapses. Hermes has no JIT, so re-derive the overhead table there before setting defaults.
+
 ### Build-pipeline note (what Vite actually gives you)
 
 Vite's own transform is esbuild (rolldown/oxc in the rolldown-vite line), and esbuild exposes **no AST plugin API** — only options. So there are exactly two integration surfaces: esbuild *options* (`jsxImportSource` — how D/E hook in with zero parsing) and the Vite plugin `transform` hook, where the plugin must bring its own parser (we bring Babel for A/B/C/F). Two consequences:
 
 - **A parser of our own is avoidable.** The `runtime-hybrid` preset (E+C′) reaches full hybrid coverage through config alone — esbuild compiles the JSX, the alias redirects `react`. No Babel, no SWC, no second parse.
-- **When Babel is already there, use it.** Most real Vite React apps run `@vitejs/plugin-react` (Babel — it provides Fast Refresh), so our separate Babel pass is a second parse of every file. The A/B/C transforms could ship as a plain Babel plugin passed into plugin-react's `babel.plugins` (one parse, same semantics); the same idea ports to SWC (`plugin-react-swc`) or oxc later. That packaging change is the main open follow-up for the inject/hybrid path.
+- **When Babel is already there, use it.** Most real Vite React apps run `@vitejs/plugin-react` (Babel — it provides Fast Refresh), so a separate Babel pass is a second parse of every file. The A/B/C transforms now ship as a standalone **`babel-plugin-haesh`** (this plugin's `transform` is a thin wrapper over it): pass it into plugin-react's `babel.plugins` — or React Native's `babel.config.js` — for one parse with the same semantics. An SWC (`plugin-react-swc`) or oxc port remains the open follow-up.
 
 ## What the experiments established
 

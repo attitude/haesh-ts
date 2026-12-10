@@ -1,0 +1,16 @@
+{
+	"name": "babel-plugin-haesh",
+	"version": "0.1.0",
+	"license": "MIT",
+	"description": "Babel plugin that auto-memoizes React components and canonicalizes props/deps via haesh",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": { "test": "bun test" },
+	"peerDependencies": { "@babel/core": "^7" },
+	"devDependencies": {
+		"@babel/core": "^7",
+		"@types/babel__core": "^7"
+	}
+}
