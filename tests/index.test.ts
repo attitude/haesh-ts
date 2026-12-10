@@ -219,3 +219,15 @@ test("æ throws when a leaf hook or a getter calls it during a walk", () => {
 	expect(state!.object_trie.size).toBe(0);
 	expect(æ({ inner: 1 })).toEqual({ inner: 1 });
 });
+
+test("a __proto__ key stays an own property", () => {
+	const [æ] = createHaesh({ freeze: true });
+	const text = '{"__proto__":{"a":1}}';
+	const node = æ(JSON.parse(text)) as any;
+	expect(Object.keys(node)).toEqual(["__proto__"]);
+	expect(Object.getOwnPropertyDescriptor(node, "__proto__")?.value).toBe(æ({ a: 1 }));
+	expect(Object.getPrototypeOf(node)).toBe(Object.prototype);
+	expect(Object.isFrozen(node)).toBe(true);
+	expect(æ(node)).toBe(node);
+	expect(æ(JSON.parse(text))).toBe(node);
+});
