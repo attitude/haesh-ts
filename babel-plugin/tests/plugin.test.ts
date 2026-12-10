@@ -219,3 +219,70 @@ describe("per-file state isolation", () => {
 		expect((c!.metadata as any).haeshModified).toBe(true);
 	});
 });
+
+describe("one Babel pass with other plugins", () => {
+	const renameFoo = () => ({
+		visitor: {
+			Identifier(path: any) {
+				if (path.node.name === "foo") path.node.name = "BAR";
+			},
+		},
+	});
+
+	function compose(code: string, plugins: any[]): string {
+		const result = transformSync(code, {
+			filename: "file.jsx",
+			plugins: [[babelPluginHaesh, all], ...plugins],
+			presets: [["@babel/preset-react", { runtime: "automatic" }]],
+			babelrc: false,
+			configFile: false,
+		});
+		return result!.code!;
+	}
+
+	test("19. file-level 'use no haesh' leaves the other plugins and presets running", () => {
+		const out = compose(
+			`"use no haesh";\nconst foo = 1;\nexport function App() { return <div style={{ a: foo }} /> }`,
+			[renameFoo]
+		);
+		expect(out).toContain("const BAR = 1");
+		expect(out).not.toContain("<div");
+		expect(out).not.toContain("__haesh");
+	});
+
+	test("20. modules-commonjs converts the injected runtime import", () => {
+		const out = compose(
+			`export function App() { return <div style={{ a: 1 }} /> }`,
+			["@babel/plugin-transform-modules-commonjs"]
+		);
+		expect(out).toContain(`require("haesh-react/runtime")`);
+		expect(out).not.toMatch(/^import /m);
+		expect(out).not.toMatch(/[^.\w]__haeshMemo\(/);
+		expect(out).not.toMatch(/[^.\w]__haeshCanon\(/);
+	});
+
+	test("21. modules-commonjs converts specifiers added to an existing runtime import", () => {
+		const out = compose(
+			`import { __haeshCanon } from "haesh-react/runtime";\nexport function App() { return <div style={{ a: 1 }} /> }`,
+			["@babel/plugin-transform-modules-commonjs"]
+		);
+		expect(out).not.toMatch(/^import /m);
+		expect(out).not.toMatch(/[^.\w]__haeshMemo\(/);
+	});
+	test("22. later plugins see the injected helpers as scope bindings", () => {
+		const bound: Record<string, boolean> = {};
+		const readBindings = () => ({
+			visitor: {
+				Program: {
+					exit(path: any) {
+						for (const name of ["__haeshMemo", "__haeshCanon"]) {
+							bound[name] = path.scope.hasBinding(name);
+						}
+					},
+				},
+			},
+		});
+		compose(`export function App() { return <div style={{ a: 1 }} /> }`, [readBindings]);
+		expect(bound).toEqual({ __haeshMemo: true, __haeshCanon: true });
+	});
+});

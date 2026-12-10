@@ -211,15 +211,10 @@ export default function babelPluginHaesh(
 		visitor: {
 			Program: {
 				enter(programPath, state) {
-					// File-level escape hatch.
-					if (
-						programPath.node.directives.some((d) => d.value.value === "use no haesh")
-					) {
-						state.haeshFileDisabled = true;
-						programPath.stop();
-						return;
-					}
-					if (!doMemo) return;
+					state.haeshFileDisabled = programPath.node.directives.some(
+						(d) => d.value.value === "use no haesh"
+					);
+					if (state.haeshFileDisabled || !doMemo) return;
 					for (const stmt of programPath.get("body")) handleTopLevel(stmt, state);
 				},
 				exit(programPath, state) {
@@ -251,11 +246,14 @@ export default function babelPluginHaesh(
 						t.importSpecifier(t.identifier(n), t.identifier(n))
 					);
 					if (existing) {
-						existing.node.specifiers.push(...specifiers);
+						existing.pushContainer("specifiers", specifiers);
+						programPath.scope.registerDeclaration(existing);
 					} else {
-						programPath.node.body.unshift(
+						const [inserted] = programPath.unshiftContainer(
+							"body",
 							t.importDeclaration(specifiers, t.stringLiteral(runtimeModule))
 						);
+						programPath.scope.registerDeclaration(inserted);
 					}
 				},
 			},

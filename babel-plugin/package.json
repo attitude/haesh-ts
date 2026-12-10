@@ -11,6 +11,8 @@
 	"peerDependencies": { "@babel/core": "^7", "haesh-react": "^0.1.0" },
 	"devDependencies": {
 		"@babel/core": "^7",
+		"@babel/plugin-transform-modules-commonjs": "^7",
+		"@babel/preset-react": "^7",
 		"@types/babel__core": "^7"
 	}
 }
