@@ -117,10 +117,10 @@ The plugins add `haesh-react/runtime` imports to your source files. Install `hae
 
 | Script | What it does |
 | --- | --- |
-| `bun run test` | Runs the Bun tests |
+| `bun run test` | Runs the Bun tests of the core and of every package. Run `bun run dist` first: `haesh-react` imports `haesh` from `dist/` |
 | `bun run test:packages` | Builds `dist/`, then type-checks and tests each package |
 | `bun run test:oracle` | Runs the oracle laws in `tests/*.oracle.ts` with Vitest |
-| `bun run test:gaps` | Runs mutation testing on the core, `transform-core` and `babel-plugin`, and reports changes that no oracle law catches |
+| `bun run test:gaps` | Runs mutation testing on the core, `transform-core` and `babel-plugin`, and reports changes that no oracle law catches. A full run judges about 700 mutants and takes more than 3 hours on an Apple M5 |
 | `bun run typecheck` | Type-checks `src/` and `tests/` |
 | `bun run lint` | Runs ESLint |
 | `bun run dist` | Builds the core into `dist/` |
