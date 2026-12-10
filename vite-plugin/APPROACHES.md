@@ -50,16 +50,16 @@ Vite's own transform is esbuild (rolldown/oxc in the rolldown-vite line), and es
 
 ## Measured overhead
 
-(medians, Bun 1.3.13, Apple M5 — `bun bench.jsx.ts` in `react/`; typical props: two fresh data objects, a closure, a string child)
+(medians of 8 runs with more than 85% CPU idle, Bun 1.3.13, Apple M5 — `bun bench.jsx.ts` in `react/`; typical props: two fresh data objects, a closure, a string child)
 
 | operation | ns/op | vs plain `jsx()` |
 | --- | --- | --- |
-| react/jsx-runtime `jsx` | ~175 | 1x |
-| D `jsx` (canon props) | ~530 | ~3.0x |
-| E `jsx` (canon + cached memo type) | ~530 | ~3.0x |
-| `__haeshPropsEqual`, equal props | ~300 | ~1.7x |
+| react/jsx-runtime `jsx` | ~171 | 1x |
+| D `jsx` (canon props) | ~506 | ~3.0x |
+| E `jsx` (canon + cached memo type) | ~507 | ~3.0x |
+| `__haeshPropsEqual`, equal props | ~243 | ~1.4x |
 
-The comparator costs about 1.7x the creation of the element it compares, but it runs only when the parent of a memoized component re-renders. The per-element canon (~355 ns extra) is the real price of D/E, paid for every element created in a render.
+The comparator costs about 1.4x the creation of the element it compares, but it runs only when the parent of a memoized component re-renders. The per-element canon (~335 ns extra) is the real price of D/E, paid for every element created in a render.
 
 The cost model: D/E pay at element creation (every element, every render of its parent); A pays the comparator only when a memoized component's parent re-renders; B/C pay per wrapped literal/dep. What the payment buys is subtree pruning — one skipped mid-size child amortizes hundreds of element-creation canon calls.
 
