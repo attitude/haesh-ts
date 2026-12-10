@@ -215,6 +215,42 @@ test("æ throws when a leaf hook or a getter calls it during a walk", () => {
 	expect(æ({ inner: 1 })).toEqual({ inner: 1 });
 });
 
+test("destroy throws when a leaf hook or a getter calls it during a walk", () => {
+	let state: State | undefined;
+	const [æ, destroy] = createHaesh({
+		leaf: (value: Date | Function) => {
+			destroy();
+			return value;
+		},
+		ref: (s) => (state = s),
+	});
+	const held = æ({ x: 1 });
+	expect(() => æ({ a: { x: 1 }, d: new Date(1), c: { y: 1 } })).toThrow(TypeError);
+	const input = {
+		a: { x: 1 },
+		get b() {
+			destroy();
+			return 2;
+		},
+		c: { y: 1 },
+	};
+	expect(() => æ(input)).toThrow(TypeError);
+	expect(state!.node_table.size).toBe(1);
+	expect(state!.leaf_key_Map.size).toBe(0);
+	expect(æ({ x: 1 })).toBe(held);
+});
+
+test("a large set of distinct timestamps hashes in linear time", () => {
+	const [æ] = createHaesh();
+	const base = Date.UTC(2026, 0, 1);
+	const inputs = Array.from({ length: 40000 }, (_, i) => ({ createdAt: new Date(base + i * 1000).toISOString() }));
+	const kept: unknown[] = [];
+	const start = performance.now();
+	for (const input of inputs) kept.push(æ(input));
+	expect(performance.now() - start).toBeLessThan(2000);
+	expect(new Set(kept).size).toBe(40000);
+});
+
 test("a __proto__ key stays an own property", () => {
 	const [æ] = createHaesh({ freeze: true });
 	const text = '{"__proto__":{"a":1}}';

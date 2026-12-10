@@ -89,14 +89,8 @@ function mix(hash: number, value: number): number {
 
 function hashString(value: string): number {
 	const length = value.length;
-	let hash = length;
-	if (length <= 32) {
-		for (let i = 0; i < length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
-		return hash;
-	}
-	const stride = (length / 24) | 0;
-	for (let i = 0; i < length - 8; i += stride) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
-	for (let i = length - 8; i < length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
+	let hash = 0x811c9dc5 ^ length;
+	for (let i = 0; i < length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
 	return hash;
 }
 
@@ -547,6 +541,9 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 	}
 
 	function destroy(): void {
+		if (walking) {
+			throw new TypeError("haesh cannot be destroyed while it hashes a value, from a leaf hook or a getter");
+		}
 		epoch++;
 		table = new Map();
 		nodeEntries = new WeakMap();
