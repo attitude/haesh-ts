@@ -195,12 +195,12 @@ console.log("\n4. memory: are unreferenced canonical values reclaimable?");
 	// hash TEMPORARY inputs: the input memo intentionally keeps a node alive
 	// while its input instance lives, so long-lived inputs would pin nodes
 	dataset.forEach((d) => ae(clone(d)));
-	console.log(`  after hashing:            nodes=${captured!.sum_node_Map.size} strings=${captured!.string_id_Map.size}`);
+	console.log(`  after hashing:            nodes=${captured!.node_table.size}`);
 	Bun.gc(true);
 	await new Promise((r) => setTimeout(r, 60));
 	Bun.gc(true);
 	await new Promise((r) => setTimeout(r, 60));
-	console.log(`  after GC (refs dropped):  nodes=${captured!.sum_node_Map.size} strings=${captured!.string_id_Map.size}`);
+	console.log(`  after GC (refs dropped):  nodes=${captured!.node_table.size}`);
 }
 
 // Baselines on the re-render workload: what haesh competes against ------------

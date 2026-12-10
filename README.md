@@ -10,7 +10,7 @@ A tiny library for stable object and array references — Records and Tuples wit
 - Nested values are canonicalized automatically and shared: `æ({ a: { b: 1 } }).a === æ({ b: 1 })`
 - Functions are allowed as values and matched by instance: two function instances are never equal, even with the same source
 - Memory is reclaimed automatically: canonical values are held via `WeakRef` and dropped once nothing references them — no timers, no manual cleanup needed
-- Structural lookup is a trie of Maps — no string key is built or hashed per value, and re-hashing the same input instance (an unchanged props object) is a single `WeakMap` lookup
+- Structural lookup uses a hash table. `æ` calculates a number hash for each value and does not make a string key. When the same input instance comes again (an unchanged props object), `æ` finds it with one `WeakMap` lookup
 
 ## Usage
 
@@ -67,11 +67,23 @@ const a = æ({ at: new Date(0) });
 
 Leaves are kept as they are: never copied or frozen. A key must not change while the value is in use: calling `setTime` on a `Date` that haesh holds breaks matching.
 
-### `æ(value)`
+### `æ(value, previous?)`
 
 haesh copies records and tuples by structure and compares leaves with `===`. Leaves are strings, numbers, bigints, booleans, `null`, `undefined` and functions, so two function instances are never equal even with the same source. Other objects are leaves when the `leaf` option keys them, and then compare by the key it returns. An inline callback is a new instance on every render, so a props object holding one gets a new canonical record each render; use stable callbacks (for example `useCallback`) to memoize.
 
-Returns the canonical reference for `value`, typed `ReadonlyDeep<T>`. Calling `æ` while it hashes a value, from a `leaf` hook or a getter on the input, throws a `TypeError`. Accepts objects and arrays (nested values may also be strings, numbers, bigints, booleans, `null`, `undefined`, and functions). `null` and `undefined` pass through. Anything else throws a `TypeError`.
+Returns the canonical reference for `value`, typed `ReadonlyDeep<T>`. `createHaesh` returns `æ` with the type `Haesh<Leaf>`, which `haesh` exports. `Leaf` is the type of the nested objects that `æ` accepts in addition to records, tuples and primitives. TypeScript infers it from the parameter type of the `leaf` option. Calling `æ` while it hashes a value, from a `leaf` hook or a getter on the input, throws a `TypeError`. Accepts objects and arrays (nested values may also be strings, numbers, bigints, booleans, `null`, `undefined`, and functions). `null` and `undefined` pass through. Anything else throws a `TypeError`.
+
+#### `previous`
+
+`previous` is an optional hint: a canonical value that the same instance returned before. Use it when you make a new value from the last result, for example the state of the last render.
+
+- `æ` compares `value` with `previous`. It returns each equal object or array from `previous` without a new hash. When a part changed, `æ` hashes that part and its direct values again.
+- `æ` ignores a `previous` that is not a canonical result of the same instance. This includes a plain object, a value from a different instance, and a value from before `destroy()`.
+- `previous` does not change the result: `æ(value, previous) === æ(value)`.
+
+```ts
+const next = æ(nextState, previousState);
+```
 
 ### `destroy()`
 
@@ -79,24 +91,26 @@ Clears all internal state. Usable directly as a React `useEffect` cleanup. Usual
 
 ## Performance
 
-Numbers from `bun run benchmark.honest.ts` (Bun 1.3.13, Apple M5, mixed ~70k-node dataset; each value is the median across 5 runs with more than 85% CPU idle). Slowdown is relative to creating a bare shallow object — the cheapest thing you could do instead. Rows marked `æ` are haesh; the rest are baselines, sorted by cost.
+Numbers from `bun run benchmark.honest.ts` (Bun 1.3.13, Apple M5, 4000 records with ~70k nodes in total). Each value is the median of 5 runs. Each run started with 87.6% to 94.0% CPU idle. Slowdown is relative to the creation of a bare shallow object, the cheapest alternative. Rows marked `æ` are haesh. The other rows are baselines. The rows are sorted by cost.
 
 | scenario | time | operations/sec | slowdown |
 | --- | --- | --- | --- |
-| bare object creation `{ ...obj }` | ~20 ns | ~51,000,000 | 1x |
-| bare array creation `[...arr]` | ~17 ns | ~58,000,000 | ~0.9x |
-| `æ` warm hit, same input instance re-hashed (unchanged props object) | ~41 ns | ~24,000,000 | ~2.1x |
-| frozen object `Object.freeze({ ...obj })` | ~38 ns | ~26,000,000 | ~1.9x |
-| `æ` warm hit, canonical value (identity) | ~61 ns | ~16,000,000 | ~3.1x |
-| `æ` warm hit, shallow-fresh object with canonical children — the typical re-render | ~710 ns | ~1,400,000 | ~36x |
-| building a fresh deep tree (per record) | ~770 ns | ~1,300,000 | ~39x |
-| deep-equal check (what `useMemo` comparison costs) | ~820 ns | ~1,200,000 | ~42x |
-| `æ` warm hit, fully fresh deep tree (every node rebuilt) | ~4,800 ns | ~210,000 | ~244x |
-| `æ` cold miss (first time a structure is seen) | ~20,900 ns | ~48,000 | ~1,060x |
+| bare object creation `{ ...obj }` | ~17 ns | ~58,000,000 | 1x |
+| bare array creation `[...arr]` | ~20 ns | ~51,000,000 | ~1.1x |
+| `æ` warm hit, canonical value (identity) | ~34 ns | ~30,000,000 | ~1.9x |
+| `æ` warm hit, same input instance re-hashed (unchanged props object) | ~36 ns | ~28,000,000 | ~2.1x |
+| frozen object `Object.freeze({ ...obj })` | ~38 ns | ~27,000,000 | ~2.2x |
+| `æ` warm hit, shallow-fresh object with canonical children — the typical re-render | ~286 ns | ~3,500,000 | ~17x |
+| building a fresh deep tree (per record) | ~756 ns | ~1,300,000 | ~44x |
+| deep-equal check (what `useMemo` comparison costs) | ~804 ns | ~1,200,000 | ~46x |
+| `æ` warm hit, fully fresh deep tree (every node rebuilt) | ~2,653 ns | ~380,000 | ~153x |
+| `æ` cold miss (first time a structure is seen) | ~3,585 ns | ~280,000 | ~207x |
 
-Reading the table: re-hashing an unchanged input costs about the same as `Object.freeze` on a bare object (~2x bare creation), and hashing a shallow-fresh object with canonical children (~710 ns) is cheaper than the deep-equal check it replaces (~820 ns) — and even slightly cheaper than building the fresh deep tree you'd be comparing (~770 ns). Hashing a deep tree of entirely fresh objects every time is the slow path — it costs about 6.3x the tree's own construction — so structure updates to reuse canonical children (build bottom-up, or spread an already-canonical object).
+Reading the table: `æ` re-hashes an unchanged input in about 36 ns. This is about the cost of `Object.freeze` on a bare object (~2x a bare object). `æ` hashes a shallow-fresh object with canonical children in about 286 ns. This is less than the deep-equal check that it replaces (~804 ns) and less than the creation of the fresh deep tree (~756 ns). The slow path is a deep tree of fully fresh objects: about 2,653 ns, which is about 3.5x the creation of the tree. To make it faster, pass the last result as `previous`, or make the structure use canonical children again (build bottom-up, or spread an object that is already canonical).
 
 One memory note: a canonical value stays alive at least as long as any input instance it was derived from — dropping all references to both frees it automatically.
+
+The hash table uses about 6.1 KB of live heap for each cold record. The version before the hash table used about 41.1 KB. Both numbers are for the same 4000 records.
 
 ## Packages
 

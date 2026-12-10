@@ -27,12 +27,12 @@ const held = æ({ a: 1 })
 æ({ a: 1 }) === held // owed true
 ```
 
-Three parts make this hard. The trie is the cache of nested Maps that a
-structural walk follows to a leaf, the canonical value. The registry is the
-FinalizationRegistry that prunes a leaf's path once its value is collected.
-destroy() is the cleanup that empties the trie. A value from before the
-cleanup can be collected after it, and its pruning must not touch paths that
-the instance built since. Decisions by Martin Adamko (GitHub attitude),
+Three parts make this hard. The table is the hash table of canonical values
+that a structural walk looks up. The registry is the FinalizationRegistry
+that removes the entry of a value once the value is collected. destroy() is
+the cleanup that empties the table. A value from before the cleanup can be
+collected after it, and its removal must not touch entries that the
+instance built since. Decisions by Martin Adamko (GitHub attitude),
 2026-12-09: destroy() is a cleanup function that frees the memory; it does
 not destroy the instance, and the instance stays in use after it. A value B
 created after destroy() and held keeps its entry when the garbage collector
@@ -97,7 +97,7 @@ at each position. First seen is owed exactly while a held result of the
 epoch holds the key, or when the key was not seen in the epoch; once every
 holder was dropped, the position may hold any instance that held the key in
 the epoch, or its own, because when a cleanup runs follows the clock. The
-driver fingerprints every trie map and the exposed maps before and after a
+driver fingerprints the node table and the exposed maps before and after a
 call that throws, so a walk that stored a nested record or a new key before
 the throw must undo it.
 
@@ -106,15 +106,15 @@ missing key differ, and 1, "1", 1n and true differ; an omitted sortArrays is
 false. It walks the plan, tracks which hash results the caller holds and the
 destroy() epoch each was returned in, and predicts for every hash which held
 results it must equal and which it must not. Histories hash data from a small
-pool so equal data and shared trie paths are common; they drop results,
+pool so equal data and shared subtrees are common; they drop results,
 collect garbage, call destroy(), pass a held result from before destroy() or
 a held input instance back to æ, and build some inputs around canonical
 children. A cycle hashes and drops a value, then collects it, with or without
 destroy(), and hashes equal data before and after its cleanup runs: a collect
-step calls gc() and goes on at once, so the trie still holds the dead leaf.
+step calls gc() and goes on at once, so the table still holds the dead entry.
 Every hash rebuilds a fresh input with rotated key order (and rotated arrays
 under sortArrays), because æ answers a seen input instance from a memo before
-the trie runs. The driver observes for each hash which held results it is
+the table lookup runs. The driver observes for each hash which held results it is
 === to, a copy of the canonical value, whether æ(c) === c, and whether each
 c[k] is æ(d[k]). A WeakMap from each returned reference to its first epoch
 tells whether a return is from before the last destroy(). Production's
@@ -141,7 +141,7 @@ import fc from "fast-check";
 import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
 import type { Observation, Verdict } from "@tanstack/oracles";
 import { createHaesh } from "../src/index.ts";
-import type { ArrayValue, CreateOptions, LeafKey, ObjectValue, State } from "../src/index.ts";
+import type { ArrayValue, CreateOptions, LeafKey, ObjectValue, State, TableEntry } from "../src/index.ts";
 
 const ORACLE_RUNS = oracleRuns(15);
 
@@ -242,7 +242,7 @@ interface History {
 	commands: Array<Command>;
 }
 
-// A small leaf pool makes equal data and shared first trie edges common.
+// A small leaf pool makes equal data and shared subtrees common.
 // -0 is left out (a limit); NaN, Infinity, 1n, true and "" sit beside 0 and 1
 // so a type-confusing key would collide.
 const leaf = fc.constantFrom<Leaf>(
@@ -458,7 +458,7 @@ function resolve(history: History): Plan {
 
 // ---------------------------------------------------------------- model
 
-// Structural identity, independent of the trie: a tagged string per datum.
+// Structural identity, independent of the table: a tagged string per datum.
 // Records sort their keys; tuples keep their order, or sort their parts under
 // sortArrays, which makes them multisets.
 function structuralKey(value: unknown, sortArrays: boolean): string {
@@ -621,19 +621,13 @@ function frozennessOf(value: unknown): Frozenness {
 
 /** Entry counts of the internal state that `ref` exposes, read after every result was dropped and collected. */
 interface StateObservation {
-	sum_node_Map: number;
-	object_trie: number;
-	array_trie: number;
-	string_id_Map: number;
+	node_table: number;
 	leaf_key_Map: number;
 }
 
 function sizesOf(state: State): StateObservation {
 	return {
-		sum_node_Map: state.sum_node_Map.size,
-		object_trie: state.object_trie.size,
-		array_trie: state.array_trie.size,
-		string_id_Map: state.string_id_Map.size,
+		node_table: state.node_table.size,
 		leaf_key_Map: state.leaf_key_Map.size,
 	};
 }
@@ -1150,9 +1144,6 @@ const constructed = [
 			commands: [hashOf(0), { kind: "destroy" }, { kind: "rehash", slot: 0 }, hashOf(0, 1)],
 		}),
 	},
-	// The trie pruning walks up from a collected leaf and stops at the first
-	// map that still holds something; ["x"] ends inside the paths of
-	// ["x", undefined] and ["x", "y"], and undefined is an edge as well.
 	{
 		name: 'tuple ["x"] dropped and collected inside held ["x", undefined] and ["x", "y"]',
 		enters: [HELD_REHASHED, DIFFERENT_HELD, DROPPED_COLLECTED],
@@ -1240,8 +1231,8 @@ const constructed = [
 			commands: [hashOf(0), hashOf(1)],
 		}),
 	},
-	// The tuple twin of the record cycle above: a dead tuple leaf is still in
-	// the trie when equal data is hashed again.
+	// The tuple twin of the record cycle above: a dead tuple is still in the
+	// table when equal data is hashed again.
 	{
 		name: 'tuple ["x"] collected before its cleanup ran, equal tuple hashed in between',
 		enters: [HELD_REHASHED, DROPPED_COLLECTED, CLEARED_BEFORE_CLEANUP],
@@ -1780,7 +1771,7 @@ function checkStateEmpty(plan: Plan | HookPlan, trace: ReadonlyArray<Observation
 			"state",
 			`after every result was dropped and collected, the state still holds entries in ${left.map(([name]) => name).join(", ")}`,
 			L10,
-			{ actual: sizes, expected: { sum_node_Map: 0, object_trie: 0, array_trie: 0, string_id_Map: 0, leaf_key_Map: 0 } },
+			{ actual: sizes, expected: { node_table: 0, leaf_key_Map: 0 } },
 		);
 	}
 	return pass;
@@ -1793,23 +1784,23 @@ oracleProperty({
 	id: "haesh-ref-state-empties",
 	law: {
 		statement:
-			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, string_id_Map, and leaf_key_Map are empty.",
+			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: node_table and leaf_key_Map are empty.",
 		authority:
 			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:43-44 (ref) and README.md:78 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
-			"The WeakMaps node_token_Map and input_node_Map cannot be counted. State outside `ref` (the sortArrays ordinals, the last returned value) is seen only through what it keeps in the counted maps. gc is forced with gc() and short timeouts.",
+			"The WeakMaps node_entry_Map and input_node_Map cannot be counted. The WeakMap of leaf identity ids, outside `ref`, is seen only through what it keeps in the counted maps. gc is forced with gc() and short timeouts.",
 	},
 	histories,
 	check: checkStateEmpty,
 	calibrations: [
 		{
-			name: "a pruned leaf stays in sum_node_Map",
+			name: "a collected node stays in node_table",
 			law: L10,
 			history: { constructed: CLEAN },
 			corrupt: (trace) =>
 				trace.map((observation) =>
 					observation.checkpoint === "state"
-						? { checkpoint: "state", value: { ...(observation.value as StateObservation), sum_node_Map: 1 } }
+						? { checkpoint: "state", value: { ...(observation.value as StateObservation), node_table: 1 } }
 						: observation,
 				),
 		},
@@ -2860,25 +2851,22 @@ function hookInput(hook: HookRun, data: HookData, step: number, order: number, p
 	return record;
 }
 
-function edgeName(edge: unknown): string {
-	if (typeof edge === "symbol") return "LEAF";
-	return `${typeof edge}:${String(edge)}`;
+function keyName(key: LeafKey): string {
+	return `${typeof key}:${String(key)}`;
 }
 
-function trieOf(map: Map<unknown, unknown>): unknown {
-	return [...map].map(([edge, next]) => [
-		edgeName(edge),
-		next instanceof Map ? trieOf(next) : (next as { token: string }).token,
-	]);
+function tableOf(table: State["node_table"]): unknown {
+	const ids: number[] = [];
+	for (const head of table.values()) {
+		for (let entry: TableEntry | undefined = head; entry !== undefined; entry = entry.next) ids.push(entry.id);
+	}
+	return ids.sort((a, b) => a - b);
 }
 
 function fingerprintOf(state: State): string {
 	return JSON.stringify({
-		sums: [...state.sum_node_Map.keys()],
-		strings: [...state.string_id_Map],
-		keys: [...state.leaf_key_Map].map(([hookKey, entry]) => [edgeName(hookKey), entry.token, entry.count]),
-		objects: trieOf(state.object_trie),
-		arrays: trieOf(state.array_trie),
+		keys: [...state.leaf_key_Map].map(([hookKey, entry]) => [keyName(hookKey), entry.token, entry.count]),
+		table: tableOf(state.node_table),
 	});
 }
 
@@ -3420,7 +3408,7 @@ oracleProperty({
 	id: "haesh-ref-state-empties-leaf-hook",
 	law: {
 		statement:
-			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, string_id_Map, and leaf_key_Map are empty.",
+			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: node_table and leaf_key_Map are empty.",
 		authority:
 			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:41-44 and 48-68 (leaf and ref options) and README.md:78 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
