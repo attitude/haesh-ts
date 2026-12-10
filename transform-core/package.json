@@ -1,0 +1,11 @@
+{
+	"name": "haesh-transform-core",
+	"version": "0.1.0",
+	"license": "MIT",
+	"description": "Parser-neutral decision rules for haesh compiler adapters",
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": { "test": "bun test" }
+}

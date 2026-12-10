@@ -104,6 +104,29 @@ describe("import injection", () => {
 		expect(out).toContain(`from "custom-runtime"`);
 		expect(out).not.toContain("haesh-react/runtime");
 	});
+
+	test("8c. an aliased helper import does not count as the bare helper", () => {
+		const out = run(
+			`import { __haeshCanon as C } from "haesh-react/runtime";\nexport function App(){ return <div style={{a:1}}/> }`
+		);
+		expect(out).toContain(`import { __haeshCanon as C, __haeshMemo, __haeshCanon } from "haesh-react/runtime"`);
+	});
+
+	test("8d. a type-only runtime import is not a merge target", () => {
+		const out = run(
+			`import type { Foo } from "haesh-react/runtime";\nexport function App(){ return <div style={{a:1}}/> }`
+		);
+		expect(out).toContain(`import type { Foo } from "haesh-react/runtime"`);
+		expect(out).toContain(`import { __haeshMemo, __haeshCanon } from "haesh-react/runtime"`);
+	});
+
+	test("8e. a namespace runtime import is not a merge target", () => {
+		const out = run(
+			`import * as R from "haesh-react/runtime";\nexport function App(){ return <div style={{a:1}}/> }`
+		);
+		expect(out).toContain(`import * as R from "haesh-react/runtime"`);
+		expect(out).toContain(`import { __haeshMemo, __haeshCanon } from "haesh-react/runtime"`);
+	});
 });
 
 describe("toggles", () => {
@@ -165,6 +188,12 @@ describe("hook-deps canonicalization", () => {
 		const out = run(`function C(){ useMemo(cb, [a.b, f(), {x:1}]) }`, deps);
 		expect(canonCount(out)).toBe(3);
 	});
+
+	test("15b. a second run leaves already canonicalized deps unchanged", () => {
+		const first = run(`function C(){ useEffect(cb, [a]) }`, deps);
+		expect(canonCount(first)).toBe(1);
+		expect(run(first!, deps)).toBeNull();
+	});
 });
 
 describe("directive escape hatches", () => {
@@ -186,6 +215,16 @@ describe("directive escape hatches", () => {
 		expect(out).not.toContain("__haeshMemo(function A");
 		expect(out).toContain("__haeshMemo(function B");
 		expect(canonCount(out)).toBe(2);
+	});
+
+	test("17b. component-level directive after another directive still skips that component", () => {
+		const out = run(
+			`export function A(){ "use strict"; "use no haesh"; return <div style={{a:1}} /> }\n` +
+				`export function B(){ return <div style={{b:2}} /> }`,
+			all
+		);
+		expect(out).not.toContain("__haeshMemo(function A");
+		expect(canonCount(out)).toBe(1);
 	});
 });
 

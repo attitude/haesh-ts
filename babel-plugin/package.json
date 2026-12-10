@@ -8,6 +8,7 @@
 		".": "./src/index.ts"
 	},
 	"scripts": { "test": "bun test" },
+	"dependencies": { "haesh-transform-core": "workspace:*" },
 	"peerDependencies": { "@babel/core": "^7", "haesh-react": "^0.1.0" },
 	"devDependencies": {
 		"@babel/core": "^7",
