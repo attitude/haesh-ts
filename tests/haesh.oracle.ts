@@ -944,7 +944,7 @@ async function driver(
 	observe: (checkpoint: string, value: unknown) => void,
 	drain = false,
 ): Promise<void> {
-	const collect = (globalThis as { gc?: () => void }).gc;
+	const collect = (globalThis as { gc?: (options?: { type: "major"; flavor: "last-resort" }) => void }).gc;
 	if (typeof collect !== "function") {
 		throw new Error(
 			'haesh oracle setup: globalThis.gc is missing. Run Vitest with pool "forks" and execArgv ["--expose-gc"].',
@@ -1007,7 +1007,7 @@ async function driver(
 					break;
 				case "collect": {
 					await nextTask(0);
-					collect();
+					collect({ type: "major", flavor: "last-resort" });
 					const cleared = [...run.weak]
 						.filter(([hashed, ref]) => !run.held.has(hashed) && ref.deref() === undefined)
 						.map(([hashed]) => hashed);
@@ -2928,7 +2928,7 @@ async function hookDriver(
 	observe: (checkpoint: string, value: unknown) => void,
 	drain = false,
 ): Promise<void> {
-	const collect = (globalThis as { gc?: () => void }).gc;
+	const collect = (globalThis as { gc?: (options?: { type: "major"; flavor: "last-resort" }) => void }).gc;
 	if (typeof collect !== "function") {
 		throw new Error(
 			'haesh oracle setup: globalThis.gc is missing. Run Vitest with pool "forks" and execArgv ["--expose-gc"].',
@@ -2982,7 +2982,7 @@ async function hookDriver(
 					break;
 				case "collect": {
 					await nextTask(0);
-					collect();
+					collect({ type: "major", flavor: "last-resort" });
 					const cleared = [...run.weak]
 						.filter(([hashed, ref]) => !run.held.has(hashed) && ref.deref() === undefined)
 						.map(([hashed]) => hashed);
