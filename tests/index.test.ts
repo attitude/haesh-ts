@@ -337,3 +337,136 @@ test("a __proto__ key stays an own property", () => {
 	expect(æ(node)).toBe(node);
 	expect(æ(JSON.parse(text))).toBe(node);
 });
+function sizes(state: State) {
+	return { nodes: state.node_table.size, keys: state.leaf_key_Map.size };
+}
+
+test("previous: an equal fresh tree returns previous and writes no state", () => {
+	let state: State | undefined;
+	const [æ] = createHaesh({ ref: (s) => (state = s) });
+	const tree = () => ({ a: { b: [1, "x", { c: null }] }, d: "y", e: undefined, n: NaN, z: -0 });
+	const previous = æ(tree());
+	const before = sizes(state!);
+	expect(æ(tree(), previous)).toBe(previous);
+	expect(sizes(state!)).toEqual(before);
+	expect(æ([1, [2, "s"]], æ([1, [2, "s"]]))).toBe(æ([1, [2, "s"]]));
+});
+
+test("previous: a changed leaf reuses the unchanged subtrees", () => {
+	const [æ] = createHaesh();
+	const previous = æ({ keep: { deep: [1, 2] }, change: { v: 1 } });
+	const next = æ({ keep: { deep: [1, 2] }, change: { v: 2 } }, previous);
+	expect(next).not.toBe(previous);
+	expect(next.keep).toBe(previous.keep);
+	expect(next).toBe(æ({ keep: { deep: [1, 2] }, change: { v: 2 } }));
+	expect(æ([{ a: 1 }, { b: 2 }, 3], æ([{ a: 1 }, { b: 1 }]))).toBe(æ([{ a: 1 }, { b: 2 }, 3]));
+});
+
+test("previous: shape mismatches match the unhinted result", () => {
+	const [æ] = createHaesh();
+	const cases: Array<[any, any]> = [
+		[{ a: undefined }, {}],
+		[{}, { a: undefined }],
+		[{ a: 1, b: 2 }, { a: 1 }],
+		[{ a: 1 }, { b: 1 }],
+		[{ a: 1 }, [1]],
+		[[1], { 0: 1 }],
+		[[1, 2], [1]],
+		[{ x: 0 }, { x: -0 }],
+		[{ x: NaN }, { x: NaN }],
+		[{ x: 1 }, { x: 1n }],
+		[{ x: null }, { x: undefined }],
+		[{ toString: Object.prototype.toString }, { a: 1 }],
+		[{ a: { b: 1 } }, { a: [1] }],
+	];
+	for (const [value, other] of cases) {
+		const previous = æ(other);
+		expect(æ(structuredCloneLike(value), previous)).toBe(æ(structuredCloneLike(value)));
+	}
+});
+
+function structuredCloneLike<T>(value: T): T {
+	if (Array.isArray(value)) return value.map(structuredCloneLike) as T;
+	if (value !== null && typeof value === "object") {
+		const copy: Record<string, unknown> = {};
+		for (const key of Object.keys(value)) copy[key] = structuredCloneLike((value as Record<string, unknown>)[key]);
+		return copy as T;
+	}
+	return value;
+}
+
+test("previous: values that are not canonical in this instance are ignored", () => {
+	let state: State | undefined;
+	const [æ, destroy] = createHaesh({ ref: (s) => (state = s) });
+	const [other] = createHaesh();
+	expect(æ({ a: 1 }, { a: 1 })).toBe(æ({ a: 1 }));
+	expect(æ({ a: 2 }, other({ a: 2 }))).toBe(æ({ a: 2 }));
+	expect(æ({ a: 3 }, 0)).toBe(æ({ a: 3 }));
+	expect([{ a: 4 }, { a: 4 }].map(æ as (value: object, index: number) => unknown)[1]).toBe(æ({ a: 4 }));
+	const stale = æ({ a: 5 });
+	destroy();
+	const fresh = æ({ a: 5 }, stale);
+	expect(fresh).not.toBe(stale);
+	expect(state!.node_table.size).toBe(1);
+});
+
+test("previous: by-value leaves go through the leaf hook", () => {
+	const [æ] = createHaesh({ leaf: (value: Date | Function) => (value instanceof Date ? value.valueOf() : value) });
+	const fn = () => 1;
+	const previous = æ({ at: new Date(0), fn });
+	expect(æ({ at: new Date(0), fn }, previous)).toBe(previous);
+	const moved = previous.at as Date;
+	expect(æ({ at: new Date(1), fn }, previous)).toBe(æ({ at: new Date(1), fn }));
+	expect(æ({ at: new Date(0), fn: () => 1 }, previous)).not.toBe(previous);
+	expect(moved.valueOf()).toBe(0);
+});
+
+test("previous: freeze and sortArrays keep their guarantees", () => {
+	const [frozen] = createHaesh({ freeze: true });
+	const previous = frozen({ a: [1, { b: 2 }] });
+	const next = frozen({ a: [1, { b: 3 }] }, previous);
+	expect(Object.isFrozen(next)).toBe(true);
+	expect(Object.isFrozen(next.a)).toBe(true);
+	expect(frozen({ a: [1, { b: 2 }] }, previous)).toBe(previous);
+
+	const [sorted] = createHaesh({ sortArrays: true });
+	const set = sorted([1, 2, 3]);
+	expect(sorted([3, 2, 1], set)).toBe(set);
+	expect(sorted([1, 2, 3], set)).toBe(set);
+	expect(sorted([3, 2, 4], set)).toBe(sorted([4, 3, 2]));
+});
+
+test("previous: a throw leaves no state behind and a getter cannot re-enter", () => {
+	let state: State | undefined;
+	const refused = new Error("refused");
+	const [æ] = createHaesh({
+		leaf: (value: Date | Function) => {
+			if (value instanceof Date) throw refused;
+			return value;
+		},
+		ref: (s) => (state = s),
+	});
+	const previous = æ({ a: { b: "x" } });
+	const before = sizes(state!);
+	expect(() => æ({ a: { b: "y", c: [new Date(0)] } }, previous)).toThrow(refused);
+	expect(() => æ({ a: { b: Symbol("s") } } as any, previous)).toThrow(TypeError);
+	const input = {
+		get a() {
+			return æ({ inner: 1 });
+		},
+	};
+	expect(() => æ(input, previous)).toThrow(TypeError);
+	expect(sizes(state!)).toEqual(before);
+	expect(æ({ a: { b: "x" } }, previous)).toBe(previous);
+});
+
+test("previous: a __proto__ key stays an own property", () => {
+	const [æ] = createHaesh({ freeze: true });
+	const text = (a: number) => `{"__proto__":{"a":${a}},"b":1}`;
+	const previous = æ(JSON.parse(text(1)));
+	const next = æ(JSON.parse(text(2)), previous) as any;
+	expect(Object.keys(next)).toEqual(["__proto__", "b"]);
+	expect(Object.getPrototypeOf(next)).toBe(Object.prototype);
+	expect(next).toBe(æ(JSON.parse(text(2))));
+	expect(æ(JSON.parse(text(1)), previous)).toBe(previous);
+});

@@ -476,6 +476,70 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		}
 	}
 
+	function canonWith(value: unknown, previous: unknown): unknown {
+		if (typeof value !== "object" && typeof value !== "function") {
+			return sameValueZero(value, previous) ? previous : value;
+		}
+		if (value === null) return value;
+		if (value === previous && (nodeEntries.has(value) || identityIds.has(value))) return value;
+		if (
+			typeof value === "object" &&
+			typeof previous === "object" &&
+			previous !== null &&
+			!nodeEntries.has(value) &&
+			nodeEntries.has(previous)
+		) {
+			if (IS_ARRAY(value)) {
+				if (IS_ARRAY(previous)) return canonArrayWith(value, previous);
+			} else if (!IS_ARRAY(previous) && isRecord(value)) {
+				return canonObjectWith(value as Record<string, unknown>, previous as Record<string, unknown>);
+			}
+		}
+		hashOf(value);
+		return out;
+	}
+
+	function canonArrayWith(value: unknown[], previous: unknown[]): unknown {
+		const length = value.length;
+		let shallow: unknown[] | undefined = length === previous.length ? undefined : new Array(length);
+		for (let i = 0; i < length; i++) {
+			const child = canonWith(value[i], previous[i]);
+			if (shallow === undefined) {
+				if (child === previous[i]) continue;
+				shallow = new Array(length);
+				for (let j = 0; j < i; j++) shallow[j] = previous[j];
+			}
+			shallow[i] = child;
+		}
+		if (shallow === undefined) return previous;
+		hashOf(shallow);
+		return out;
+	}
+
+	function canonObjectWith(value: Record<string, unknown>, previous: Record<string, unknown>): unknown {
+		const keys = Object.keys(value);
+		const length = keys.length;
+		let shallow: Record<string, unknown> | undefined;
+		for (let i = 0; i < length; i++) {
+			const key = keys[i];
+			const own = HAS_OWN.call(previous, key);
+			const child = own ? canonWith(value[key], previous[key]) : value[key];
+			if (shallow === undefined) {
+				if (own && child === previous[key]) continue;
+				shallow = Object.create(null) as Record<string, unknown>;
+				for (let j = 0; j < i; j++) shallow[keys[j]] = previous[keys[j]];
+			}
+			shallow[key] = child;
+		}
+		if (shallow === undefined) {
+			if (length === (nodeEntries.get(previous) as NodeEntry).size) return previous;
+			shallow = Object.create(null) as Record<string, unknown>;
+			for (let j = 0; j < length; j++) shallow[keys[j]] = previous[keys[j]];
+		}
+		hashOf(shallow);
+		return out;
+	}
+
 	function resetWalk(): void {
 		out = undefined;
 		addedEntries.length = 0;
@@ -509,7 +573,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 			| ArrayValue<Leaf>
 			| ReadonlyDeep<ObjectValue<Leaf>>
 			| ReadonlyDeep<ArrayValue<Leaf>>
-	>(value: T): ReadonlyDeep<T> {
+	>(value: T, previous?: unknown): ReadonlyDeep<T> {
 		if (walking) {
 			throw new TypeError("haesh cannot be called while it hashes a value, from a leaf hook or a getter");
 		}
@@ -528,8 +592,12 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		let node: object;
 		walking = true;
 		try {
-			hashOf(value);
-			node = out as object;
+			if (typeof previous === "object" && previous !== null && nodeEntries.has(previous)) {
+				node = canonWith(value, previous) as object;
+			} else {
+				hashOf(value);
+				node = out as object;
+			}
 		} catch (error) {
 			walking = false;
 			rollBackWalk();
