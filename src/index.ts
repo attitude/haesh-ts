@@ -154,15 +154,14 @@ function isRecord(value: object): boolean {
 	return proto === Object.prototype || proto === null;
 }
 
-function sortedKeys(value: object): string[] {
-	const keys = Object.keys(value);
+function sortedOrder(keys: string[]): number[] | undefined {
 	for (let i = 1; i < keys.length; i++) {
 		if (keys[i - 1] > keys[i]) {
-			keys.sort();
-			break;
+			const order = Array.from(keys, (_, index) => index);
+			return order.sort((a, b) => (keys[a] < keys[b] ? -1 : 1));
 		}
 	}
-	return keys;
+	return undefined;
 }
 
 /**
@@ -369,16 +368,16 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 	}
 
 	function hashOfObject(value: Record<string, unknown>): number {
-		const keys = sortedKeys(value);
+		const keys = Object.keys(value);
 		const length = keys.length;
 		const base = top;
-		let hash = mix(SEED_OBJECT ^ seed, length);
+		let sum = 0;
 		for (let i = 0; i < length; i++) {
 			const key = keys[i];
-			hash = mix(hash, hashString(key, seed));
-			hash = mix(hash, hashOf(value[key]));
+			sum = (sum + mix(hashString(key, seed), hashOf(value[key]))) | 0;
 			valueStack[top++] = out;
 		}
+		const hash = mix(mix(SEED_OBJECT ^ seed, length), sum);
 
 		for (let entry = table.get(hash); entry !== undefined; entry = entry.next) {
 			const node = entry.deref();
@@ -389,8 +388,10 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 			}
 		}
 
+		const order = sortedOrder(keys);
 		const copy: Record<string, unknown> = {};
-		for (let i = 0; i < length; i++) {
+		for (let j = 0; j < length; j++) {
+			const i = order === undefined ? j : order[j];
 			const key = keys[i];
 			if (key === "__proto__") {
 				Object.defineProperty(copy, key, { value: valueStack[base + i], enumerable: true, writable: true, configurable: true });
