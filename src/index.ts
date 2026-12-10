@@ -93,7 +93,7 @@ function hashString(value: string, seed: number): number {
 	let i = 1;
 	for (; i < length; i += 2) {
 		hash = Math.imul(hash ^ (value.charCodeAt(i - 1) | (value.charCodeAt(i) << 16)), 0x9e3779b1);
-		hash ^= hash >>> 15;
+		hash = Math.imul(hash ^ (hash >>> 15), 0x85ebca6b);
 	}
 	if (i === length) hash = Math.imul(hash ^ value.charCodeAt(i - 1), 0x9e3779b1);
 	return hash;
@@ -459,7 +459,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 				return hashString(value, seed);
 			case "number":
 				out = value;
-				return hashNumber(value);
+				return (hashNumber(value) + seed) | 0;
 			case "boolean":
 				out = value;
 				return value ? HASH_TRUE : HASH_FALSE;

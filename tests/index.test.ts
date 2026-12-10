@@ -278,14 +278,42 @@ test("an engine error between two state writes leaves no state behind", () => {
 	expect(state!.leaf_key_Map.size).toBe(0);
 });
 
-test("each instance hashes with its own seed", () => {
-	const states: State[] = [];
-	const instances = [0, 1].map(() => createHaesh({ ref: (s) => states.push(s) })[0]);
-	const inputs = ["a", "user-1", "user-2"].map((text) => ({ text }));
-	for (const æ of instances) for (const input of inputs) æ(input);
-	const [first, second] = states.map((state) => [...state.node_table.keys()]);
-	expect(first).toHaveLength(3);
-	expect(first.filter((hash) => second.includes(hash))).toEqual([]);
+function longestChain(state: State): number {
+	let longest = 0;
+	for (const head of state.node_table.values()) {
+		let length = 0;
+		for (let entry: TableEntry | undefined = head; entry !== undefined; entry = entry.next) length++;
+		longest = Math.max(longest, length);
+	}
+	return longest;
+}
+
+function inverse(odd: number): number {
+	let x = odd;
+	for (let i = 0; i < 5; i++) x = Math.imul(x, 2 - Math.imul(odd, x));
+	return x;
+}
+
+function wordOf(target: number): number {
+	const word = Math.imul(target, inverse(0x1b873593));
+	return Math.imul((word >>> 15) | (word << 17), inverse(0xcc9e2d51));
+}
+
+test("crafted strings and numbers do not collide across seeds", () => {
+	const blocks = [
+		["abcd", "a\u8062c\u8065"],
+		[[wordOf(7), wordOf(11)], [wordOf(7 ^ (1 << 18)), wordOf(11 ^ 0x80000000)]],
+	] as const;
+	for (const [first, second] of blocks) {
+		let state: State | undefined;
+		const [æ] = createHaesh({ ref: (s) => (state = s) });
+		const kept = Array.from({ length: 1024 }, (_, mask) => {
+			const parts = Array.from({ length: 10 }, (_, bit) => ((mask >> bit) & 1 ? second : first));
+			return æ(typeof first === "string" ? { text: parts.join("") } : parts.flat());
+		});
+		expect(new Set(kept).size).toBe(1024);
+		expect(longestChain(state!)).toBeLessThanOrEqual(8);
+	}
 });
 
 test("a large set of distinct timestamps keeps the hash chains short", () => {
@@ -295,13 +323,7 @@ test("a large set of distinct timestamps keeps the hash chains short", () => {
 	const inputs = Array.from({ length: 40000 }, (_, i) => ({ createdAt: new Date(base + i * 1000).toISOString() }));
 	const kept = inputs.map((input) => æ(input));
 	expect(new Set(kept).size).toBe(40000);
-	let longest = 0;
-	for (const head of state!.node_table.values()) {
-		let length = 0;
-		for (let entry: TableEntry | undefined = head; entry !== undefined; entry = entry.next) length++;
-		longest = Math.max(longest, length);
-	}
-	expect(longest).toBeLessThanOrEqual(8);
+	expect(longestChain(state!)).toBeLessThanOrEqual(8);
 });
 
 test("a __proto__ key stays an own property", () => {
