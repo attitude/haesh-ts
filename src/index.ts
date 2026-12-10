@@ -9,7 +9,7 @@ import type { ReadonlyDeep } from "type-fest";
 //   numbers, bigints, booleans, null, undefined  -> raw values (type-distinct
 //                                                   under SameValueZero)
 //   strings   -> interned "s<id>"   (namespaced so they cannot collide with)
-//   functions -> "f<id>" per function instance (matched by instance)
+//   leaf objects -> "i<id>" per instance, or "k<id>" per by-value leaf hook key
 //   objects   -> canonical token "#<id>" (a string, NOT the object itself —
 //                object edge keys would strongly pin children and break GC)
 //
@@ -27,9 +27,19 @@ const LEAF = Symbol("leaf");
 const TO_STRING = Object.prototype.toString;
 const IS_ARRAY = Array.isArray;
 
-export interface CreateOptions {
+export interface CreateOptions<Leaf extends object = Function> {
 	freeze?: boolean;
 	sortArrays?: boolean;
+	/**
+	 * Keys a nested object that is not a plain record or an array, functions
+	 * included. Return the value itself to match it by instance; return a
+	 * string, number, bigint or boolean to match it by that key, so equal keys
+	 * share the first instance seen for them. Any other return throws a
+	 * TypeError. The key must not change while the value is in use. Default:
+	 * functions by instance, every other object throws a TypeError. The
+	 * parameter type sets the `Leaf` types that `æ` accepts.
+	 */
+	leaf?: (value: Leaf) => LeafKey | NoInfer<Leaf>;
 	ref?: (state: State) => void;
 }
 
@@ -40,6 +50,26 @@ interface LeafEntry {
 
 type Trie = Map<unknown, unknown>; // edges -> Trie, plus [LEAF] -> LeafEntry
 
+/** A by-value key that the `leaf` option returns: equal keys match, and a key never matches a primitive leaf. */
+export type LeafKey = string | number | bigint | boolean;
+
+/** A by-value hook key: its trie token, how many stored nodes hold it, and the first instance seen for it. */
+export interface KeyEntry {
+	key: LeafKey;
+	token: string;
+	count: number;
+	ref: WeakRef<object>;
+}
+
+interface StoredLeaf {
+	leaf: Trie;
+	entry: LeafEntry;
+	previous: LeafEntry | undefined;
+	node: object;
+	strings: string[];
+	keys: KeyEntry[];
+}
+
 /** String tokens of one destroy() epoch: `ids` is the exposed string_id_Map, `counts` how many stored nodes hold each string. */
 interface StringTokens {
 	ids: Map<string, string>;
@@ -48,6 +78,7 @@ interface StringTokens {
 
 export interface State {
 	string_id_Map: Map<string, string>;
+	leaf_key_Map: Map<LeafKey, KeyEntry>;
 	object_trie: Trie;
 	array_trie: Trie;
 	/** token -> leaf, for observability + GC accounting (mirrors leaves) */
@@ -56,12 +87,29 @@ export interface State {
 	input_node_Map: WeakMap<object, object>;
 }
 
-export function createHaesh(options: CreateOptions = {}) {
+function defaultLeaf(value: object): unknown {
+	if (typeof value === "function") return value;
+	throw new TypeError(`haesh cannot hash ${TO_STRING.call(value)}`);
+}
+
+function isRecord(value: object): boolean {
+	const proto = Object.getPrototypeOf(value);
+	return proto === Object.prototype || proto === null;
+}
+
+/**
+ * `Leaf` types the nested objects that `æ` accepts besides records, tuples
+ * and primitives. It is inferred from the parameter type of the `leaf`
+ * option, for example `leaf: (value: Date | Function) => ...`.
+ */
+export function createHaesh<Leaf extends object = Function>(options: CreateOptions<Leaf> = {}) {
 	const freeze = options.freeze ?? false;
 	const sortArrays = options.sortArrays ?? false;
+	const leafKeyOf = (options.leaf ?? defaultLeaf) as (value: object) => unknown;
 
 	const state: State = {
 		string_id_Map: new Map(),
+		leaf_key_Map: new Map(),
 		object_trie: new Map(),
 		array_trie: new Map(),
 		sum_node_Map: new Map(),
@@ -85,8 +133,11 @@ export function createHaesh(options: CreateOptions = {}) {
 		sums: Map<string, LeafEntry>;
 		strings: StringTokens;
 		held: string[];
-	}>(({ token, maps, edges, sums, strings, held }) => {
+		keys: Map<LeafKey, KeyEntry>;
+		heldKeys: KeyEntry[];
+	}>(({ token, maps, edges, sums, strings, held, keys, heldKeys }) => {
 		for (const value of held) releaseString(strings, value);
+		for (const entry of heldKeys) releaseKey(keys, entry);
 		const leaf = maps[maps.length - 1];
 		const entry = leaf.get(LEAF) as LeafEntry | undefined;
 		if (entry && entry.ref.deref() === undefined) {
@@ -122,6 +173,23 @@ export function createHaesh(options: CreateOptions = {}) {
 		return held;
 	}
 
+	function holdKeys(copy: object): KeyEntry[] {
+		const held: KeyEntry[] = [];
+		for (const value of Object.values(copy)) {
+			if ((typeof value !== "object" && typeof value !== "function") || value === null) continue;
+			const entry = walkKeys.get(value);
+			if (entry === undefined) continue;
+			held.push(entry);
+			entry.count++;
+		}
+		return held;
+	}
+
+	function releaseKey(owner: Map<LeafKey, KeyEntry>, entry: KeyEntry): void {
+		entry.count--;
+		if (entry.count === 0 && owner.get(entry.key) === entry) owner.delete(entry.key);
+	}
+
 	function releaseString(owner: StringTokens, value: string): void {
 		const count = (owner.counts.get(value) ?? 0) - 1;
 		if (count > 0) {
@@ -132,24 +200,82 @@ export function createHaesh(options: CreateOptions = {}) {
 		owner.ids.delete(value);
 	}
 
-	// WeakMap so functions are never pinned; trie edges under dead tokens are pruned by the registry
-	let nextFunctionId = 0;
-	let function_instance_Map = new WeakMap<Function, string>();
+	let nextIdentityId = 0;
+	let nextKeyId = 0;
+	let identity_token_Map = new WeakMap<object, string>();
+	const walkKeys = new Map<object, KeyEntry>();
 
-	function functionToken(value: Function): string {
-		let token = function_instance_Map.get(value);
-		if (token === undefined) {
-			token = "f" + nextFunctionId++;
-			function_instance_Map.set(value, token);
+	function keyEntry(key: LeafKey, value: object): KeyEntry {
+		let entry = state.leaf_key_Map.get(key);
+		if (entry === undefined) {
+			entry = { key, token: "k" + nextKeyId++, count: 0, ref: new WeakRef(value) };
+			state.leaf_key_Map.set(key, entry);
+			createdKeys.push(entry);
+		} else if (entry.ref.deref() === undefined) {
+			replacedRefs.push([entry, entry.ref]);
+			entry.ref = new WeakRef(value);
 		}
-		return token;
+		return entry;
+	}
+
+	function edgeOfLeaf(value: object): string {
+		const identity = identity_token_Map.get(value);
+		if (identity !== undefined) {
+			out = value;
+			return identity;
+		}
+		let entry = walkKeys.get(value);
+		if (entry === undefined) {
+			const key = leafKeyOf(value);
+			if (key === value) {
+				const token = "i" + nextIdentityId++;
+				identity_token_Map.set(value, token);
+				out = value;
+				return token;
+			}
+			switch (typeof key) {
+				case "string":
+				case "number":
+				case "bigint":
+				case "boolean":
+					entry = keyEntry(key, value);
+					break;
+				default:
+					throw new TypeError(
+						`haesh leaf must return the value or a string, number, bigint or boolean for ${TO_STRING.call(value)}`
+					);
+			}
+			walkKeys.set(value, entry);
+		}
+		const first = entry.ref.deref() as object;
+		walkKeys.set(first, entry);
+		out = first;
+		return entry.token;
 	}
 
 	const createdEdges: Array<[Trie, unknown]> = [];
 	const createdStrings: string[] = [];
 	const createdOrdinals: unknown[] = [];
+	const createdKeys: KeyEntry[] = [];
+	const replacedRefs: Array<[KeyEntry, WeakRef<object>]> = [];
+	const storedLeaves: StoredLeaf[] = [];
+	let walking = false;
 
 	function rollBackWalk(): void {
+		for (let i = storedLeaves.length - 1; i >= 0; i--) {
+			const stored = storedLeaves[i];
+			if (stored.previous) stored.leaf.set(LEAF, stored.previous);
+			else stored.leaf.delete(LEAF);
+			state.sum_node_Map.delete(stored.entry.token);
+			state.node_token_Map.delete(stored.node);
+			registry.unregister(stored.entry);
+			for (const value of stored.strings) releaseString(strings, value);
+			for (const entry of stored.keys) releaseKey(state.leaf_key_Map, entry);
+		}
+		for (const [entry, ref] of replacedRefs) entry.ref = ref;
+		for (const entry of createdKeys) {
+			if (entry.count === 0 && state.leaf_key_Map.get(entry.key) === entry) state.leaf_key_Map.delete(entry.key);
+		}
 		for (let i = createdEdges.length - 1; i >= 0; i--) {
 			const [map, edge] = createdEdges[i];
 			if ((map.get(edge) as Trie).size === 0) map.delete(edge);
@@ -174,17 +300,18 @@ export function createHaesh(options: CreateOptions = {}) {
 		const node = freeze ? Object.freeze(copy) : copy;
 		const token = "#" + nextNodeId++;
 		const entry: LeafEntry = { token, ref: new WeakRef(node) };
+		const previous = leaf.get(LEAF) as LeafEntry | undefined;
 		leaf.set(LEAF, entry);
 		state.sum_node_Map.set(token, entry);
 		state.node_token_Map.set(node, token);
-		registry.register(node, {
-			token,
-			maps,
-			edges,
-			sums: state.sum_node_Map,
-			strings,
-			held: holdStrings(copy),
-		});
+		const held = holdStrings(copy);
+		const heldKeys = holdKeys(copy);
+		registry.register(
+			node,
+			{ token, maps, edges, sums: state.sum_node_Map, strings, held, keys: state.leaf_key_Map, heldKeys },
+			entry
+		);
+		storedLeaves.push({ leaf, entry, previous, node, strings: held, keys: heldKeys });
 		out = node;
 		return token;
 	}
@@ -305,8 +432,7 @@ export function createHaesh(options: CreateOptions = {}) {
 				out = value;
 				return stringToken(value);
 			case "function":
-				out = value;
-				return functionToken(value as Function);
+				return edgeOfLeaf(value as Function);
 			case "object": {
 				if (value === null) {
 					out = value;
@@ -318,10 +444,8 @@ export function createHaesh(options: CreateOptions = {}) {
 					return known;
 				}
 				if (IS_ARRAY(value)) return edgeOfArray(value as unknown[]);
-				const proto = Object.getPrototypeOf(value);
-				if (proto === Object.prototype || proto === null)
-					return edgeOfObject(value as Record<string, unknown>);
-				throw new TypeError(`haesh cannot hash ${TO_STRING.call(value)}`);
+				if (isRecord(value as object)) return edgeOfObject(value as Record<string, unknown>);
+				return edgeOfLeaf(value as object);
 			}
 			case "symbol":
 				throw new TypeError("haesh cannot hash symbol");
@@ -336,11 +460,14 @@ export function createHaesh(options: CreateOptions = {}) {
 		T extends
 			| null
 			| undefined
-			| ObjectValue
-			| ArrayValue
-			| ReadonlyDeep<ObjectValue>
-			| ReadonlyDeep<ArrayValue>
+			| ObjectValue<Leaf>
+			| ArrayValue<Leaf>
+			| ReadonlyDeep<ObjectValue<Leaf>>
+			| ReadonlyDeep<ArrayValue<Leaf>>
 	>(value: T): ReadonlyDeep<T> {
+		if (walking) {
+			throw new TypeError("haesh cannot be called while it hashes a value, from a leaf hook or a getter");
+		}
 		if (value === null || value === undefined) return value as ReadonlyDeep<T>;
 		if (typeof value !== "object") {
 			throw new TypeError(
@@ -349,18 +476,27 @@ export function createHaesh(options: CreateOptions = {}) {
 		}
 		const memo = state.input_node_Map.get(value);
 		if (memo !== undefined) return memo as ReadonlyDeep<T>;
+		if (!IS_ARRAY(value) && !isRecord(value)) {
+			throw new TypeError(`haesh cannot hash ${TO_STRING.call(value)}`);
+		}
 		let node: object;
 		try {
+			walking = true;
 			edgeOf(value);
 			node = out as object;
 		} catch (error) {
 			rollBackWalk();
 			throw error;
 		} finally {
+			walking = false;
 			out = undefined;
 			createdEdges.length = 0;
 			createdStrings.length = 0;
 			createdOrdinals.length = 0;
+			createdKeys.length = 0;
+			replacedRefs.length = 0;
+			storedLeaves.length = 0;
+			walkKeys.clear();
 		}
 		if (node !== value) state.input_node_Map.set(value, node);
 		return node as ReadonlyDeep<T>;
@@ -369,15 +505,16 @@ export function createHaesh(options: CreateOptions = {}) {
 	function destroy(): void {
 		state.string_id_Map = new Map();
 		strings = { ids: state.string_id_Map, counts: new Map() };
+		state.leaf_key_Map = new Map();
+		identity_token_Map = new WeakMap();
 		state.object_trie = new Map();
 		state.array_trie = new Map();
 		state.sum_node_Map = new Map();
 		state.node_token_Map = new WeakMap();
 		state.input_node_Map = new WeakMap();
-		function_instance_Map = new WeakMap();
 		ordinal_Map.clear();
 		nextNodeId = 0;
-		nextFunctionId = 0;
+		nextIdentityId = 0;
 	}
 
 	return [haesh, destroy] as const;
@@ -391,6 +528,6 @@ export type Primitive =
 	| boolean
 	| null
 	| undefined;
-export type ObjectValue = { [Key in PropertyKey]: Value };
-export type ArrayValue = Array<Value>;
-export type Value = Primitive | ObjectValue | ArrayValue;
+export type ObjectValue<Leaf extends object = Function> = { [Key in PropertyKey]: Value<Leaf> };
+export type ArrayValue<Leaf extends object = Function> = Array<Value<Leaf>>;
+export type Value<Leaf extends object = Function> = Primitive | Leaf | ObjectValue<Leaf> | ArrayValue<Leaf>;

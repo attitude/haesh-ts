@@ -48,8 +48,9 @@ Different data, different reference: two structurally different data, both
 held, never share a reference (README "Tuples are ordered"). The canonical
 value equals its data, and æ(æ(d)) === æ(d). Nested values are shared:
 æ(d)[k] === æ(d[k]). No throw on records, tuples, strings, numbers, bigints,
-booleans, null and undefined, and no cleanup callback throws asynchronously.
-No reference from before destroy(): for every
+booleans, null and undefined, and no cleanup callback throws asynchronously;
+æ throws a TypeError when it is called during a walk, from a leaf hook or a
+getter (README.md:74). No reference from before destroy(): for every
 reference c returned before the last destroy(), no later æ call returns c,
 not even æ(c). Structural equality is: records by own key set
 in any order, tuples by position, and under sortArrays tuples as multisets
@@ -68,14 +69,37 @@ only in which function instance they hold get different references
 (README.md:11); its histories hash closures of one factory, so they
 share one source text. Input validation: a top-level null or undefined comes
 back as is, and any other top-level input that is not a record or a tuple
-throws a TypeError (README.md:54); a null-prototype object is a record. ref
+throws a TypeError (README.md:74); a null-prototype object is a record. ref
 state: once the caller has dropped every result and input and they are
 collected, the state that `ref` exposes holds no entries (README.md:12,
-47-48, 58); the driver drains each history and counts them. sortArrays
+43-44, 78); the driver drains each history and counts them. sortArrays
 order: under sortArrays two tuples with the same members are one instance,
 in the order first seen, nested occurrences included; without it a
 reordered tuple is a different instance (README.md:40); its histories hold
-every result, so first seen is never forgotten.
+every result, so first seen is never forgotten. ref state also holds for the
+leaf hook histories below, whose by-value hook keys must leave leaf_key_Map.
+
+The law L12, leaf hook, approved by Martin Adamko (GitHub attitude),
+2026-12-09: for every leaf hook and every two inputs that are equal after each
+nested non-record object is replaced by its hook key, æ returns one reference,
+and each such position in the result holds the first instance seen for that
+key. When the hook returns the object, two different instances never match.
+When the hook throws or returns an object that is not the input, æ throws and
+the state that ref exposes is unchanged. Decision by Martin Adamko (GitHub
+attitude), 2026-12-09: a hook key is tagged by its kind, so a Date keyed 0
+never matches the number 0, and a key is released when no live result holds
+it; destroy() starts over, and the next instance becomes the first seen. Its
+histories use one hook that keys a Date by valueOf(), a Tag by its string,
+bigint or boolean key, returns a Box (identity), throws for a Refused, and
+returns a new object for an Other. Instances are pooled per history or fresh
+per hash, and the driver names each one, so it observes which instance sits
+at each position. First seen is owed exactly while a held result of the
+epoch holds the key, or when the key was not seen in the epoch; once every
+holder was dropped, the position may hold any instance that held the key in
+the epoch, or its own, because when a cleanup runs follows the clock. The
+driver fingerprints every trie map and the exposed maps before and after a
+call that throws, so a walk that stored a nested record or a new key before
+the throw must undo it.
 
 The model keys each datum by a tagged structural string, so undefined and a
 missing key differ, and 1, "1", 1n and true differ; an omitted sortArrays is
@@ -100,7 +124,8 @@ dropped result, and its own FinalizationRegistry records which results were
 collected, so a pass shows that collection happened.
 
 Limits: functions as values are generated only in the function
-histories. Keys named like
+histories, and class instances only in the leaf hook histories, which never
+set sortArrays and never mutate a key. Keys named like
 Object.prototype members and symbol keys are not generated; keys are plain
 letters. -0 is not generated. Inputs mutated after hashing are not covered.
 The result of æ(c) for a c from before destroy() is checked only for being a
@@ -116,7 +141,7 @@ import fc from "fast-check";
 import { oracleProperty, pass, violation } from "@tanstack/oracles";
 import type { Observation, Verdict } from "@tanstack/oracles";
 import { createHaesh } from "../src/index.ts";
-import type { ArrayValue, CreateOptions, ObjectValue, State } from "../src/index.ts";
+import type { ArrayValue, CreateOptions, LeafKey, ObjectValue, State } from "../src/index.ts";
 
 // ---------------------------------------------------------------- histories
 
@@ -140,7 +165,7 @@ interface HashCommand {
 	kind: "hash";
 	item: number;
 	order: number;
-	/** Build the input around canonical children, the typical re-render (README.md:71). */
+	/** Build the input around canonical children, the typical re-render (README.md:91). */
 	shallow: boolean;
 }
 
@@ -598,6 +623,7 @@ interface StateObservation {
 	object_trie: number;
 	array_trie: number;
 	string_id_Map: number;
+	leaf_key_Map: number;
 }
 
 function sizesOf(state: State): StateObservation {
@@ -606,6 +632,7 @@ function sizesOf(state: State): StateObservation {
 		object_trie: state.object_trie.size,
 		array_trie: state.array_trie.size,
 		string_id_Map: state.string_id_Map.size,
+		leaf_key_Map: state.leaf_key_Map.size,
 	};
 }
 
@@ -1510,7 +1537,7 @@ oracleProperty({
 		statement:
 			"For every history on one instance and every datum d whose result c the caller still holds, with no destroy() since c was returned, æ(d′) === c for every fresh structurally equal d′ (records in any key order, tuples in order, any order with sortArrays).",
 		authority:
-			'README.md:6-8 and README.md:10 ("Call æ twice with structurally equal data and you get the same reference back"). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: destroy() is a cleanup function that frees the memory; it does not destroy the instance, and the instance stays in use after it; a value B created after destroy() and held keeps its entry when the garbage collector frees a value A created before it.',
+			'README.md:6 ("Call æ twice with structurally equal data and you get the same reference back") and README.md:8-9. Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: destroy() is a cleanup function that frees the memory; it does not destroy the instance, and the instance stays in use after it; a value B created after destroy() and held keeps its entry when the garbage collector frees a value A created before it.',
 		limits:
 			"Results from before the last destroy() are not compared. No functions, -0, prototype-named or symbol keys, or inputs mutated after hashing. gc is forced with gc() and short timeouts; a value the engine keeps alive is not collected.",
 	},
@@ -1538,7 +1565,7 @@ oracleProperty({
 	law: {
 		statement:
 			"For every two structurally different data hashed on one instance and both held, with no destroy() between them, æ returns different references.",
-		authority: "README.md:8 (records unordered, tuples ordered). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
+		authority: "README.md:8-9 (records unordered, tuples ordered). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
 		limits:
 			"Only results returned since the last destroy() are compared. No functions, -0, prototype-named or symbol keys, or inputs mutated after hashing.",
 	},
@@ -1567,7 +1594,7 @@ oracleProperty({
 		statement:
 			"For every datum d, æ(d) has the same own keys and values as d, deeply (tuples compared as multisets under sortArrays), and æ(æ(d)) === æ(d).",
 		authority:
-			'README.md:5 ("Records and Tuples without custom classes") and README.md:40 for multiset tuples. Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:6 ("Records and Tuples without custom classes") and README.md:40 for multiset tuples. Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
 			"Under sortArrays the canonical tuple's order is not checked here; haesh-sort-arrays-order checks it. Frozenness is checked by haesh-freeze. No functions, -0, prototype-named or symbol keys.",
 	},
@@ -1596,7 +1623,7 @@ oracleProperty({
 		statement:
 			"For every datum d with a nested record or tuple at key k, æ(d)[k] === æ(d[k]); under sortArrays, for a tuple d, æ(d[k]) is one of æ(d)'s elements.",
 		authority:
-			'README.md:9 ("Nested values are canonicalized automatically and shared"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:10 ("Nested values are canonicalized automatically and shared"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
 			"Checked right after each hash, against a fresh copy of d[k]. Under sortArrays a tuple parent is checked by membership, not position. No functions, -0, prototype-named or symbol keys.",
 	},
@@ -1626,10 +1653,10 @@ oracleProperty({
 	id: "haesh-no-throw-on-valid-input",
 	law: {
 		statement:
-			"For every record or tuple made of records, tuples, strings, numbers, bigints, booleans, null and undefined, æ returns without throwing, also for æ(æ(d)) and nested parts, and no cleanup callback of the instance throws asynchronously.",
-		authority: "README.md:54 (accepted value types). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
+			"For every record or tuple made of records, tuples, strings, numbers, bigints, booleans, null and undefined, æ returns without throwing, also for æ(æ(d)) and nested parts, and no cleanup callback of the instance throws asynchronously. æ throws a TypeError when it is called during a walk, from a leaf hook or a getter.",
+		authority: "README.md:74 (accepted value types; a call during a walk throws). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
 		limits:
-			"Functions are not generated. No -0, prototype-named or symbol keys.",
+			"Functions are not generated. No -0, prototype-named or symbol keys. Calls during a walk are generated only in the leaf hook histories, from the hook; getters are not generated.",
 	},
 	histories,
 	check: checkNoThrow,
@@ -1735,8 +1762,8 @@ const L10 = "ref state empties";
 // The driver drains every history: it drops every result and input, collects
 // until its own registry has seen the dropped results go, and then reads the
 // state that `ref` exposes. The caller holds nothing at that point, so every
-// counted entry is owed to be gone (README.md:12, 47-48, 58).
-function checkStateEmpty(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
+// counted entry is owed to be gone (README.md:12, 43-44, 78).
+function checkStateEmpty(plan: Plan | HookPlan, trace: ReadonlyArray<Observation>): Verdict {
 	const observation = trace.find((entry) => entry.checkpoint === "state");
 	if (observation === undefined) {
 		return violation("state", "ref never exposed the state, or the history ended before the drain", L10, {
@@ -1751,7 +1778,7 @@ function checkStateEmpty(plan: Plan, trace: ReadonlyArray<Observation>): Verdict
 			"state",
 			`after every result was dropped and collected, the state still holds entries in ${left.map(([name]) => name).join(", ")}`,
 			L10,
-			{ actual: sizes, expected: { sum_node_Map: 0, object_trie: 0, array_trie: 0, string_id_Map: 0 } },
+			{ actual: sizes, expected: { sum_node_Map: 0, object_trie: 0, array_trie: 0, string_id_Map: 0, leaf_key_Map: 0 } },
 		);
 	}
 	return pass;
@@ -1764,9 +1791,9 @@ oracleProperty({
 	id: "haesh-ref-state-empties",
 	law: {
 		statement:
-			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, and string_id_Map are empty.",
+			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, string_id_Map, and leaf_key_Map are empty.",
 		authority:
-			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:47-48 (ref) and README.md:58 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:43-44 (ref) and README.md:78 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
 			"The WeakMaps node_token_Map and input_node_Map cannot be counted. State outside `ref` (the sortArrays ordinals, the last returned value) is seen only through what it keeps in the counted maps. gc is forced with gc() and short timeouts.",
 	},
@@ -1912,7 +1939,7 @@ oracleProperty({
 		statement:
 			'For every two data that differ only in which function instance they hold, æ returns different references.',
 		authority:
-			'README.md:11 and README.md:41-43 (functions are matched by instance; same-source closures can capture different values and must not compare equal). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:11 and README.md:72 (functions are matched by instance; same-source closures can capture different values and must not compare equal). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
 			'Instances all come from one factory, so all share one source text. Every result is held; no gc or destroy().',
 	},
@@ -2058,7 +2085,7 @@ interface InputObservation {
 }
 
 // A null-prototype object is a record, and so is a plain object with an own
-// `constructor` key: README.md:54 says "Accepts objects".
+// `constructor` key: README.md:74 says "Accepts objects".
 function inputModel(history: InputHistory): InputOutcome {
 	if (history.kind === "null" || history.kind === "undefined") return "returned it";
 	if (history.kind === "null-prototype record" || history.kind.startsWith("record with")) return "returned";
@@ -2096,7 +2123,7 @@ oracleProperty({
 		statement:
 			"For every top-level null or undefined, æ returns it; for every other top-level input that is not a record or a tuple, æ throws a TypeError. A null-prototype object counts as a record, and so does a plain object with an own `constructor` key.",
 		authority:
-			'README.md:54 ("null and undefined pass through. Anything else throws a TypeError"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:74 ("null and undefined pass through. Anything else throws a TypeError"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
 			"Top-level inputs only, one call per fresh instance, Array subclasses and proxies are not covered.",
 	},
@@ -2316,6 +2343,1098 @@ oracleProperty({
 				trace.map((observation) =>
 					observation.checkpoint === "hash" && (observation.value as OrderObservation).step === 1
 						? { checkpoint: "hash", value: { ...(observation.value as OrderObservation), sameAs: [0] } }
+						: observation,
+				),
+		},
+	],
+});
+
+type HookInstance = 0 | 1 | "fresh";
+type TagKey = "0" | "x" | 0n | true;
+
+interface DateAtom {
+	kind: "date";
+	time: 0 | 1;
+	instance: HookInstance;
+}
+
+interface TagAtom {
+	kind: "tag";
+	key: TagKey;
+	instance: HookInstance;
+}
+
+interface BoxAtom {
+	kind: "box";
+	instance: HookInstance;
+}
+
+interface RefusedAtom {
+	kind: "refused";
+}
+
+interface OtherAtom {
+	kind: "other";
+}
+
+interface ReentryAtom {
+	kind: "reentry";
+}
+
+interface CaughtReentryAtom {
+	kind: "reentry-caught";
+	instance: HookInstance;
+}
+
+type KeptAtom = DateAtom | TagAtom | BoxAtom | CaughtReentryAtom;
+type HookAtom = KeptAtom | RefusedAtom | OtherAtom | ReentryAtom;
+
+interface HookRecord {
+	kind: "record";
+	entries: Array<[Key, HookData]>;
+}
+
+interface HookTuple {
+	kind: "tuple";
+	items: Array<HookData>;
+}
+
+type HookData = Leaf | HookAtom | HookRecord | HookTuple;
+type HookTop = HookRecord | HookTuple;
+
+interface HookHashCommand {
+	kind: "hash";
+	item: number;
+	order: number;
+}
+
+type HookCommand = HookHashCommand | DropCommand | GcCommand | CollectCommand | DestroyCommand;
+
+interface HookHistory {
+	/** undefined omits the option, so the default applies (README.md:35-38). */
+	freeze: boolean | undefined;
+	/** Under sortArrays, resolveHook puts the items of every tuple in one order, so the model keeps tuples ordered. */
+	sortArrays: boolean;
+	pool: Array<HookTop>;
+	commands: Array<HookCommand>;
+}
+
+const hookInstance = fc.constantFrom<HookInstance>(0, 1, "fresh");
+
+const hookAtom: fc.Arbitrary<HookAtom> = fc.oneof(
+	{
+		arbitrary: fc.record({ kind: fc.constant("date" as const), time: fc.constantFrom<0 | 1>(0, 1), instance: hookInstance }),
+		weight: 4,
+	},
+	{
+		arbitrary: fc.record({
+			kind: fc.constant("tag" as const),
+			key: fc.constantFrom<TagKey>("0", "x", 0n, true),
+			instance: hookInstance,
+		}),
+		weight: 3,
+	},
+	{ arbitrary: fc.record({ kind: fc.constant("box" as const), instance: hookInstance }), weight: 3 },
+	{ arbitrary: fc.record({ kind: fc.constant("refused" as const) }), weight: 1 },
+	{ arbitrary: fc.record({ kind: fc.constant("other" as const) }), weight: 1 },
+	{ arbitrary: fc.record({ kind: fc.constant("reentry" as const) }), weight: 1 },
+	{ arbitrary: fc.record({ kind: fc.constant("reentry-caught" as const), instance: hookInstance }), weight: 1 },
+);
+
+const hookLeaf: fc.Arbitrary<HookData> = fc.oneof(
+	{ arbitrary: fc.constantFrom<Leaf>("0", "x", 0, 1, 0n, true, null, undefined), weight: 2 },
+	{ arbitrary: hookAtom, weight: 3 },
+);
+
+function hookRecordOf(value: fc.Arbitrary<HookData>): fc.Arbitrary<HookRecord> {
+	return fc.record({
+		kind: fc.constant("record" as const),
+		entries: fc.array(fc.tuple(key, value), { maxLength: 3 }),
+	});
+}
+
+function hookTupleOf(value: fc.Arbitrary<HookData>): fc.Arbitrary<HookTuple> {
+	return fc.record({
+		kind: fc.constant("tuple" as const),
+		items: fc.array(value, { maxLength: 3 }),
+	});
+}
+
+const hookInner: fc.Arbitrary<HookData> = fc.oneof(
+	{ arbitrary: hookLeaf, weight: 3 },
+	{ arbitrary: hookRecordOf(hookLeaf), weight: 1 },
+	{ arbitrary: hookTupleOf(hookLeaf), weight: 1 },
+);
+
+const hookCommand: fc.Arbitrary<HookCommand> = fc.oneof(
+	{ arbitrary: fc.record({ kind: fc.constant("hash" as const), item: fc.nat(3), order: fc.nat(2) }), weight: 5 },
+	{ arbitrary: fc.record({ kind: fc.constant("drop" as const), slot }), weight: 2 },
+	{ arbitrary: fc.record({ kind: fc.constant("gc" as const) }), weight: 1 },
+	{ arbitrary: fc.record({ kind: fc.constant("collect" as const) }), weight: 1 },
+	{ arbitrary: fc.record({ kind: fc.constant("destroy" as const) }), weight: 1 },
+);
+
+const hookArbitrary: fc.Arbitrary<HookHistory> = fc.record({
+	freeze: fc.constantFrom(false, true, undefined),
+	pool: fc.array(fc.oneof(hookRecordOf(hookInner), hookTupleOf(hookInner)), { minLength: 1, maxLength: 4 }),
+	commands: fc.array(hookCommand, { maxLength: 8 }),
+	sortArrays: fc.boolean(),
+});
+
+interface HookHashStep {
+	kind: "hash";
+	data: HookTop;
+	order: number;
+}
+
+type HookStep = HookHashStep | DropStep | GcCommand | CollectCommand | DestroyCommand;
+
+interface HookPlan {
+	freeze: boolean | undefined;
+	sortArrays: boolean;
+	steps: Array<HookStep>;
+}
+
+function orderKeyOf(value: HookData): string {
+	if (isAtom(value)) return isKept(value) ? hookKeyOf(value, `${variantOf(value)}#${value.instance}`) : value.kind;
+	if (typeof value !== "object" || value === null) return structuralKey(value, false);
+	const parts = childrenOf(value).map(([name, child]) => `${JSON.stringify(name)}:${orderKeyOf(child)}`);
+	return value.kind === "tuple" ? `tuple[${parts.join(",")}]` : `record{${parts.join(",")}}`;
+}
+
+function inOneOrder<Data extends HookData>(data: Data): Data;
+function inOneOrder(data: HookData): HookData {
+	if (isAtom(data) || typeof data !== "object" || data === null) return data;
+	if (data.kind === "record") return { kind: "record", entries: data.entries.map(([name, child]) => [name, inOneOrder(child)]) };
+	const items = data.items.map((item): [string, HookData] => {
+		const ordered = inOneOrder(item);
+		return [orderKeyOf(ordered), ordered];
+	});
+	return { kind: "tuple", items: items.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, item]) => item) };
+}
+
+function resolveHook(history: HookHistory): HookPlan {
+	const steps: Array<HookStep> = [];
+	const held: Array<{ step: number; data: HookTop; order: number; epoch: number }> = [];
+	let epoch = 0;
+	for (const entry of history.commands) {
+		switch (entry.kind) {
+			case "hash": {
+				const pooled = history.pool[entry.item % history.pool.length];
+				const data = history.sortArrays ? inOneOrder(pooled) : pooled;
+				held.push({ step: steps.length, data, order: entry.order, epoch });
+				steps.push({ kind: "hash", data, order: entry.order });
+				break;
+			}
+			case "drop": {
+				if (held.length === 0) break;
+				const [dropped] = held.splice(entry.slot % held.length, 1);
+				steps.push({ kind: "drop", target: dropped.step });
+				break;
+			}
+			case "destroy":
+				epoch += 1;
+				steps.push(entry);
+				break;
+			case "gc":
+			case "collect":
+				steps.push(entry);
+				break;
+		}
+	}
+	for (const { data, order } of held.filter((result) => result.epoch === epoch)) {
+		steps.push({ kind: "hash", data, order: order + 1 });
+	}
+	return { freeze: history.freeze, sortArrays: history.sortArrays, steps };
+}
+
+function isAtom(value: HookData): value is HookAtom {
+	return typeof value === "object" && value !== null && value.kind !== "record" && value.kind !== "tuple";
+}
+
+function isKept(atom: HookAtom): atom is KeptAtom {
+	return atom.kind !== "refused" && atom.kind !== "other" && atom.kind !== "reentry";
+}
+
+function childPath(path: string, name: string): string {
+	return path === "" ? name : `${path}/${name}`;
+}
+
+function childrenOf(value: HookTop): Array<[string, HookData]> {
+	if (value.kind === "tuple") return value.items.map((item, index) => [String(index), item]);
+	const record = new Map<string, HookData>();
+	for (const [name, child] of value.entries) {
+		if (!record.has(name)) record.set(name, child);
+	}
+	return [...record].sort(([a], [b]) => (a < b ? -1 : 1));
+}
+
+interface AtomVisit {
+	path: string;
+	atom: HookAtom;
+}
+
+function atomsOf(value: HookData, path = ""): Array<AtomVisit> {
+	if (isAtom(value)) return [{ path, atom: value }];
+	if (typeof value !== "object" || value === null) return [];
+	return childrenOf(value).flatMap(([name, child]) => atomsOf(child, childPath(path, name)));
+}
+
+function variantOf(atom: KeptAtom): string {
+	switch (atom.kind) {
+		case "date":
+			return `date:${atom.time}`;
+		case "tag":
+			return `tag:${typeof atom.key}:${String(atom.key)}`;
+		case "box":
+		case "reentry-caught":
+			return atom.kind;
+	}
+}
+
+function instanceIdOf(atom: KeptAtom, step: number, path: string): string {
+	return atom.instance === "fresh" ? `${variantOf(atom)}@${step}/${path}` : `${variantOf(atom)}#${atom.instance}`;
+}
+
+function hookKeyOf(atom: KeptAtom, id: string): string {
+	switch (atom.kind) {
+		case "date":
+			return `key:number:${atom.time}`;
+		case "tag":
+			return `key:${typeof atom.key}:${typeof atom.key === "string" ? JSON.stringify(atom.key) : String(atom.key)}`;
+		case "box":
+		case "reentry-caught":
+			return `box:${id}`;
+	}
+}
+
+function hookStructuralKey(value: HookData, step: number, path = ""): string {
+	if (isAtom(value)) return isKept(value) ? hookKeyOf(value, instanceIdOf(value, step, path)) : value.kind;
+	if (typeof value !== "object" || value === null) return structuralKey(value, false);
+	const parts = childrenOf(value).map(
+		([name, child]) => `${JSON.stringify(name)}:${hookStructuralKey(child, step, childPath(path, name))}`,
+	);
+	return value.kind === "tuple" ? `tuple[${parts.join(",")}]` : `record{${parts.join(",")}}`;
+}
+
+interface HookPositionExpectation {
+	path: string;
+	/** The position whose instance this one must hold: in a held result of the epoch, or earlier in this input. */
+	sameAs?: { step: number; path: string };
+	/** Otherwise, the instances it may hold. */
+	oneOf?: Array<string>;
+}
+
+interface HookHashExpectation {
+	step: number;
+	/** "hook" when a Refused comes first in walk order, "TypeError" when an Other does; undefined when æ returns. */
+	error?: "hook" | "TypeError";
+	peers: Array<Peer>;
+	positions: Array<HookPositionExpectation>;
+}
+
+/** The hook keys that a hash walks before it returns or throws, and that no held result of the epoch holds then. */
+interface HookWalk {
+	step: number;
+	keys: Array<string>;
+	threw: boolean;
+}
+
+interface HookExpected {
+	hashes: Array<HookHashExpectation>;
+	walks: Array<HookWalk>;
+	reach: Array<string>;
+}
+
+const KEY_SHARED = "hook key held by an earlier result";
+const KEY_RESEEN = "hook key seen again after its holders were dropped";
+const KEY_AFTER_DESTROY = "hook key seen again after destroy()";
+const KEY_BESIDE_PRIMITIVE = "hook key and the equal primitive held together";
+const IDENTITY_APART = "different identity instances held together";
+const HOOK_THREW = "hook threw";
+const OTHER_RETURNED = "hook returned another object";
+const REENTERED = "hook called æ during the walk";
+const KEY_GONE_THREW = "walk that throws meets a hook key whose holder is gone before its cleanup ran";
+const KEY_GONE_RETURNED = "hook key hashed again while its holder is gone before its cleanup ran";
+const SORTED_KEY_OUTLIVED = "sorted tuple holds a hook key after the result it shared the key with was dropped";
+
+const HOOK_STATES = [
+	KEY_SHARED,
+	KEY_RESEEN,
+	KEY_AFTER_DESTROY,
+	KEY_BESIDE_PRIMITIVE,
+	IDENTITY_APART,
+	HOOK_THREW,
+	OTHER_RETURNED,
+	REENTERED,
+	KEY_GONE_THREW,
+	KEY_GONE_RETURNED,
+	SORTED_KEY_OUTLIVED,
+];
+
+function hookModel(plan: HookPlan): HookExpected {
+	const held = new Map<
+		number,
+		{ data: HookTop; structural: string; epoch: number; keyPaths: Map<string, string>; sharedFrom: Map<string, number> }
+	>();
+	const hashes: Array<HookHashExpectation> = [];
+	const walks: Array<HookWalk> = [];
+	const reach = new Set<string>();
+	const seenBefore = new Set<string>();
+	let seen = new Map<string, Set<string>>();
+	let epoch = 0;
+	plan.steps.forEach((step, index) => {
+		switch (step.kind) {
+			case "hash": {
+				const visits = atomsOf(step.data);
+				if (visits.some(({ atom }) => atom.kind === "reentry" || atom.kind === "reentry-caught")) reach.add(REENTERED);
+				const current = [...held].filter(([, entry]) => entry.epoch === epoch);
+				const refusedAt = visits.findIndex(({ atom }) => !isKept(atom));
+				const walked = refusedAt === -1 ? visits : visits.slice(0, refusedAt);
+				walks.push({
+					step: index,
+					keys: walked.flatMap(({ path, atom }) => {
+						const kept = atom as KeptAtom;
+						if (kept.kind === "box" || kept.kind === "reentry-caught") return [];
+						const hookKey = hookKeyOf(kept, instanceIdOf(kept, index, path));
+						return current.some(([, entry]) => entry.keyPaths.has(hookKey)) ? [] : [hookKey];
+					}),
+					threw: refusedAt !== -1,
+				});
+				const refused = visits[refusedAt];
+				if (refused !== undefined) {
+					const error = refused.atom.kind === "refused" ? "hook" : "TypeError";
+					if (refused.atom.kind === "refused") reach.add(HOOK_THREW);
+					if (refused.atom.kind === "other") reach.add(OTHER_RETURNED);
+					hashes.push({ step: index, error, peers: [], positions: [] });
+					break;
+				}
+				const structural = hookStructuralKey(step.data, index);
+				const peers = current.map(([peer, entry]) => ({ step: peer, equal: entry.structural === structural }));
+				for (const [peer, entry] of current) {
+					if (entry.structural === structural) continue;
+					if (entry.structural.replaceAll("key:", "") === structural.replaceAll("key:", "")) reach.add(KEY_BESIDE_PRIMITIVE);
+					if (entry.structural.includes("box:") && structural.includes("box:") && peer !== index) reach.add(IDENTITY_APART);
+				}
+				const keyPaths = new Map<string, string>();
+				const sharedFrom = new Map<string, number>();
+				const positions = visits.map(({ path, atom }): HookPositionExpectation => {
+					const kept = atom as KeptAtom;
+					const id = instanceIdOf(kept, index, path);
+					if (kept.kind === "box" || kept.kind === "reentry-caught") return { path, oneOf: [id] };
+					const hookKey = hookKeyOf(kept, id);
+					const earlier = keyPaths.get(hookKey);
+					if (earlier !== undefined) return { path, sameAs: { step: index, path: earlier } };
+					keyPaths.set(hookKey, path);
+					const holder = current.find(([, entry]) => entry.keyPaths.has(hookKey));
+					if (holder !== undefined) {
+						reach.add(KEY_SHARED);
+						sharedFrom.set(hookKey, holder[0]);
+						const first = holder[1].sharedFrom.get(hookKey);
+						const sorted = plan.sortArrays && holder[1].data.kind === "tuple" && holder[1].data.items.length > 1;
+						if (sorted && first !== undefined && !held.has(first)) reach.add(SORTED_KEY_OUTLIVED);
+						return { path, sameAs: { step: holder[0], path: holder[1].keyPaths.get(hookKey) as string } };
+					}
+					const candidates = seen.get(hookKey) ?? new Set<string>();
+					if (candidates.size > 0) reach.add(KEY_RESEEN);
+					else if (seenBefore.has(hookKey)) reach.add(KEY_AFTER_DESTROY);
+					candidates.add(id);
+					seen.set(hookKey, candidates);
+					return { path, oneOf: [...candidates].sort() };
+				});
+				hashes.push({ step: index, peers, positions });
+				held.set(index, { data: step.data, structural, epoch, keyPaths, sharedFrom });
+				break;
+			}
+			case "drop":
+				held.delete(step.target);
+				break;
+			case "destroy":
+				for (const hookKey of seen.keys()) seenBefore.add(hookKey);
+				seen = new Map();
+				epoch += 1;
+				break;
+			case "gc":
+			case "collect":
+				break;
+		}
+	});
+	return { hashes, walks, reach: [...reach] };
+}
+
+const HOOK_ERROR = "leaf hook refused the value";
+
+class Tag {
+	key: TagKey;
+	constructor(key: TagKey) {
+		this.key = key;
+	}
+}
+
+class Box {}
+
+class Refused {}
+
+class Other {}
+
+class Reentry {}
+
+class CaughtReentry {}
+
+function hookKey(value: object, reenter: () => void, inner: Array<string>): LeafKey | object {
+	if (value instanceof Date) return value.valueOf();
+	if (value instanceof Tag) return value.key;
+	if (value instanceof Refused) throw new Error(HOOK_ERROR);
+	if (value instanceof Other) return {};
+	if (value instanceof Reentry || value instanceof CaughtReentry) {
+		try {
+			reenter();
+			inner.push("returned");
+		} catch (error) {
+			inner.push(error instanceof TypeError ? "TypeError" : messageOf(error));
+			if (value instanceof Reentry) throw error;
+		}
+	}
+	return value;
+}
+
+function instanceOf(atom: HookAtom): object {
+	switch (atom.kind) {
+		case "date":
+			return new Date(atom.time);
+		case "tag":
+			return new Tag(atom.key);
+		case "box":
+			return new Box();
+		case "refused":
+			return new Refused();
+		case "other":
+			return new Other();
+		case "reentry":
+			return new Reentry();
+		case "reentry-caught":
+			return new CaughtReentry();
+	}
+}
+
+interface HookObservation {
+	step: number;
+	error?: string;
+	/** After a throw: whether the fingerprint of the state that `ref` exposes is the one from before the call. */
+	unchanged?: boolean;
+	sameAs?: Array<number>;
+	/** The outcome of each æ call the hook made during this hash: "TypeError", "returned", or another error. */
+	inner?: Array<string>;
+	/** The driver's name of the instance found at each hook position of the result. */
+	instances?: Record<string, string>;
+}
+
+interface HookRun {
+	run: Run;
+	state: State;
+	pooled: Map<string, object>;
+	names: WeakMap<object, string>;
+	inner: Array<string>;
+}
+
+function hookInput(hook: HookRun, data: HookData, step: number, order: number, path = ""): unknown {
+	if (isAtom(data)) {
+		if (!isKept(data)) return instanceOf(data);
+		const id = instanceIdOf(data, step, path);
+		const pooled = hook.pooled.get(id);
+		if (pooled !== undefined) return pooled;
+		const instance = instanceOf(data);
+		hook.names.set(instance, id);
+		if (data.instance !== "fresh") hook.pooled.set(id, instance);
+		return instance;
+	}
+	if (typeof data !== "object" || data === null) return data;
+	const children = childrenOf(data).map(
+		([name, child]): [string, unknown] => [name, hookInput(hook, child, step, order, childPath(path, name))],
+	);
+	if (data.kind === "tuple") return children.map(([, value]) => value);
+	const record: Record<string, unknown> = {};
+	for (const [name, value] of rotate(children, order)) record[name] = value;
+	return record;
+}
+
+function edgeName(edge: unknown): string {
+	if (typeof edge === "symbol") return "LEAF";
+	return `${typeof edge}:${String(edge)}`;
+}
+
+function trieOf(map: Map<unknown, unknown>): unknown {
+	return [...map].map(([edge, next]) => [
+		edgeName(edge),
+		next instanceof Map ? trieOf(next) : (next as { token: string }).token,
+	]);
+}
+
+function fingerprintOf(state: State): string {
+	return JSON.stringify({
+		sums: [...state.sum_node_Map.keys()],
+		strings: [...state.string_id_Map],
+		keys: [...state.leaf_key_Map].map(([hookKey, entry]) => [edgeName(hookKey), entry.token, entry.count]),
+		objects: trieOf(state.object_trie),
+		arrays: trieOf(state.array_trie),
+	});
+}
+
+function valueAt(value: unknown, path: string): unknown {
+	let at = value;
+	for (const name of path.split("/")) at = (at as Record<string, unknown>)[name];
+	return at;
+}
+
+function hookHashStep(hook: HookRun, index: number, step: HookHashStep): void {
+	const { run, state } = hook;
+	const input = hookInput(hook, step.data, index, step.order) as ObjectValue | ArrayValue;
+	const before = fingerprintOf(state);
+	hook.inner.length = 0;
+	let result: object;
+	try {
+		result = run.æ(input) as object;
+	} catch (error) {
+		run.observe("hash", {
+			step: index,
+			error: messageOf(error),
+			unchanged: fingerprintOf(state) === before,
+			inner: [...hook.inner],
+		} satisfies HookObservation);
+		return;
+	}
+	const instances: Record<string, string> = {};
+	for (const { path } of atomsOf(step.data)) {
+		const found = valueAt(result, path);
+		instances[path] =
+			typeof found === "object" && found !== null ? (hook.names.get(found) ?? "not an input instance") : String(found);
+	}
+	run.observe("hash", {
+		step: index,
+		sameAs: [...run.held].filter(([, value]) => value === result).map(([peer]) => peer),
+		inner: [...hook.inner],
+		instances,
+	} satisfies HookObservation);
+	run.held.set(index, result);
+	run.inputs.set(index, input);
+	run.weak.set(index, new WeakRef(result));
+	run.registry.register(result, index);
+}
+
+async function hookDriver(
+	plan: HookPlan,
+	observe: (checkpoint: string, value: unknown) => void,
+	drain = false,
+): Promise<void> {
+	const collect = (globalThis as { gc?: () => void }).gc;
+	if (typeof collect !== "function") {
+		throw new Error(
+			'haesh oracle setup: globalThis.gc is missing. Run Vitest with pool "forks" and execArgv ["--expose-gc"].',
+		);
+	}
+	const errors: Array<string> = [];
+	const release = captureUncaught(errors);
+	try {
+		let exposed: State | undefined;
+		const inner: Array<string> = [];
+		let reenter = (): void => undefined;
+		const options: CreateOptions<object> = {
+			leaf: (value) => hookKey(value, reenter, inner),
+			ref: (state) => {
+				exposed = state;
+			},
+		};
+		if (plan.freeze !== undefined) options.freeze = plan.freeze;
+		options.sortArrays = plan.sortArrays;
+		const [æ, destroy] = createHaesh(options);
+		reenter = () => {
+			æ({ inner: 1 });
+		};
+		if (exposed === undefined) throw new Error("haesh oracle setup: ref never exposed the state");
+		const collected: Array<number> = [];
+		const run: Run = {
+			æ,
+			sortArrays: plan.sortArrays,
+			held: new Map(),
+			inputs: new Map(),
+			weak: new Map(),
+			registry: new FinalizationRegistry<number>((step) => {
+				collected.push(step);
+			}),
+			returns: { epoch: 0, firstReturnedIn: new WeakMap() },
+			observe,
+		};
+		const hook: HookRun = { run, state: exposed, pooled: new Map(), names: new WeakMap(), inner };
+		for (let index = 0; index < plan.steps.length; index++) {
+			const step = plan.steps[index];
+			switch (step.kind) {
+				case "hash":
+					hookHashStep(hook, index, step);
+					break;
+				case "drop":
+					run.held.delete(step.target);
+					run.inputs.delete(step.target);
+					break;
+				case "gc":
+					await collectGarbage(collect, run, collected);
+					break;
+				case "collect": {
+					await nextTask(0);
+					collect();
+					const cleared = [...run.weak]
+						.filter(([hashed, ref]) => !run.held.has(hashed) && ref.deref() === undefined)
+						.map(([hashed]) => hashed);
+					observe("gc", { step: index, collected: [], cleared, errors: [...errors] } satisfies GcObservation);
+					break;
+				}
+				case "destroy":
+					destroy();
+					break;
+			}
+		}
+		if (drain || plan.steps.some((step) => step.kind === "gc" || step.kind === "collect")) {
+			run.held.clear();
+			run.inputs.clear();
+			await collectGarbage(collect, run, collected);
+		}
+		if (drain) observe("state", sizesOf(exposed));
+		observe("uncaught", { errors } satisfies ErrorsObservation);
+	} finally {
+		release();
+	}
+}
+
+const L12 = "leaf hook";
+
+function checkLeafHook(plan: HookPlan, trace: ReadonlyArray<Observation>, expected: HookExpected): Verdict {
+	const observed = new Map<number, HookObservation>();
+	for (const observation of trace) {
+		if (observation.checkpoint !== "hash") continue;
+		const hash = observation.value as HookObservation;
+		observed.set(hash.step, hash);
+	}
+	for (const hash of expected.hashes) {
+		const seen = observed.get(hash.step);
+		if (seen === undefined) {
+			return violation("hash", `step ${hash.step} was not observed`, L12, { actual: null, expected: "an observation" });
+		}
+		if (hash.error !== undefined) {
+			const owed = hash.error === "hook" ? `Error: ${HOOK_ERROR}` : "TypeError";
+			const thrown = hash.error === "hook" ? seen.error : seen.error?.split(":")[0];
+			if (thrown !== owed) {
+				return violation("hash", `step ${hash.step} did not throw ${owed}`, L12, {
+					actual: seen.error ?? "a reference",
+					expected: owed,
+				});
+			}
+			if (seen.unchanged !== true) {
+				return violation("hash", `the state that ref exposes changed when æ threw at step ${hash.step}`, L12, {
+					actual: "changed",
+					expected: "unchanged",
+				});
+			}
+			continue;
+		}
+		if (seen.error !== undefined) {
+			return violation("hash", `æ threw at step ${hash.step} on data the hook keeps`, L12, {
+				actual: seen.error,
+				expected: "a reference",
+			});
+		}
+		const sameAs = seen.sameAs ?? [];
+		for (const peer of hash.peers) {
+			if (peer.equal === sameAs.includes(peer.step)) continue;
+			return violation(
+				"hash",
+				peer.equal
+					? `step ${hash.step} and held step ${peer.step} are equal after hook keys replace their leaves, but got different references`
+					: `step ${hash.step} shares a reference with held step ${peer.step}, whose data differs after hook keys replace their leaves`,
+				L12,
+				{ actual: sameAs, expected: hash.peers.filter((entry) => entry.equal).map((entry) => entry.step) },
+			);
+		}
+		for (const position of hash.positions) {
+			const actual = seen.instances?.[position.path];
+			const owed =
+				position.sameAs === undefined
+					? position.oneOf
+					: [observed.get(position.sameAs.step)?.instances?.[position.sameAs.path]];
+			if (actual !== undefined && owed?.includes(actual)) continue;
+			return violation(
+				"hash",
+				`position ${position.path} of step ${hash.step} does not hold the first instance seen for its hook key`,
+				L12,
+				{ actual: actual ?? null, expected: owed ?? null },
+			);
+		}
+	}
+	return pass;
+}
+
+function hookHashOf(item: number, order = 0): HookHashCommand {
+	return { kind: "hash", item, order };
+}
+
+const hookConstructed = [
+	{
+		name: 'Date(0), 0, "0" and Tag("0") in one record position, all held',
+		enters: [KEY_BESIDE_PRIMITIVE],
+		build: (generated: HookHistory): HookHistory => ({
+			freeze: generated.freeze,
+			sortArrays: false,
+			pool: [
+				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 0 }]] },
+				{ kind: "record", entries: [["a", 0]] },
+				{ kind: "record", entries: [["a", "0"]] },
+				{ kind: "record", entries: [["a", { kind: "tag", key: "0", instance: 0 }]] },
+			],
+			commands: [hookHashOf(0), hookHashOf(1), hookHashOf(2), hookHashOf(3)],
+		}),
+	},
+	{
+		name: "Dates of one time in two instances, nested and held, then dropped, collected and seen again; two Boxes",
+		enters: [KEY_SHARED, KEY_RESEEN, IDENTITY_APART],
+		build: (generated: HookHistory): HookHistory => ({
+			freeze: generated.freeze,
+			sortArrays: false,
+			pool: [
+				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 0 }]] },
+				{
+					kind: "record",
+					entries: [
+						["a", { kind: "date", time: 0, instance: 1 }],
+						["b", { kind: "record", entries: [["c", { kind: "date", time: 0, instance: "fresh" }]] }],
+					],
+				},
+				{
+					kind: "tuple",
+					items: [
+						{ kind: "date", time: 1, instance: 0 },
+						{ kind: "box", instance: 0 },
+					],
+				},
+				{
+					kind: "tuple",
+					items: [
+						{ kind: "date", time: 1, instance: 1 },
+						{ kind: "box", instance: 1 },
+					],
+				},
+			],
+			commands: [
+				hookHashOf(0),
+				hookHashOf(1),
+				hookHashOf(2),
+				hookHashOf(3),
+				{ kind: "drop", slot: 0 },
+				{ kind: "drop", slot: 0 },
+				{ kind: "gc" },
+				hookHashOf(1),
+			],
+		}),
+	},
+	{
+		name: "hook throws, or returns another object, after the walk stored a nested record, a new string and new keys",
+		enters: [HOOK_THREW, OTHER_RETURNED, KEY_SHARED],
+		build: (generated: HookHistory): HookHistory => ({
+			freeze: generated.freeze,
+			sortArrays: false,
+			pool: [
+				{
+					kind: "record",
+					entries: [
+						[
+							"a",
+							{
+								kind: "record",
+								entries: [
+									["b", "x"],
+									["c", { kind: "date", time: 1, instance: "fresh" }],
+								],
+							},
+						],
+						["b", { kind: "tag", key: "x", instance: "fresh" }],
+						["c", { kind: "refused" }],
+					],
+				},
+				{
+					kind: "tuple",
+					items: [
+						{ kind: "date", time: 0, instance: "fresh" },
+						{ kind: "tuple", items: [{ kind: "tag", key: 0n, instance: "fresh" }, "x"] },
+						{ kind: "other" },
+					],
+				},
+				{ kind: "record", entries: [["a", { kind: "date", time: 1, instance: 0 }]] },
+			],
+			commands: [hookHashOf(0), hookHashOf(1), hookHashOf(2), hookHashOf(0, 1), hookHashOf(1, 1)],
+		}),
+	},
+	{
+		name: "a Date held across destroy(), then a second instance of its time",
+		enters: [KEY_AFTER_DESTROY, KEY_SHARED],
+		build: (generated: HookHistory): HookHistory => ({
+			freeze: generated.freeze,
+			sortArrays: false,
+			pool: [
+				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 0 }]] },
+				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 1 }]] },
+			],
+			commands: [hookHashOf(0), { kind: "destroy" }, hookHashOf(1), hookHashOf(0, 1)],
+		}),
+	},
+	{
+		name: "hook calls æ during the walk, catches the TypeError or lets it through",
+		enters: [REENTERED],
+		build: (generated: HookHistory): HookHistory => ({
+			freeze: generated.freeze,
+			sortArrays: false,
+			pool: [
+				{
+					kind: "record",
+					entries: [
+						["a", { kind: "date", time: 0, instance: 0 }],
+						["b", { kind: "reentry-caught", instance: 0 }],
+					],
+				},
+				{
+					kind: "tuple",
+					items: [{ kind: "date", time: 1, instance: "fresh" }, "x", { kind: "reentry" }],
+				},
+			],
+			commands: [hookHashOf(0), hookHashOf(1), hookHashOf(0, 1), hookHashOf(1, 1)],
+		}),
+	},
+	{
+		name: "a record of a fresh Date dropped and gone before its cleanup ran, then its key hashed in a walk that throws and in one that returns",
+		enters: [KEY_GONE_THREW, KEY_GONE_RETURNED, KEY_RESEEN],
+		build: (generated: HookHistory): HookHistory => ({
+			freeze: generated.freeze,
+			sortArrays: false,
+			pool: [
+				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: "fresh" }]] },
+				{
+					kind: "record",
+					entries: [
+						["a", { kind: "record", entries: [["a", { kind: "date", time: 0, instance: 0 }]] }],
+						["c", { kind: "refused" }],
+					],
+				},
+				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 1 }]] },
+			],
+			commands: [hookHashOf(0), { kind: "drop", slot: 0 }, { kind: "collect" }, hookHashOf(1), hookHashOf(2)],
+		}),
+	},
+	{
+		name: "under sortArrays a tuple shares a Date key with a record, the record is dropped and collected, the tuple is hashed again",
+		enters: [SORTED_KEY_OUTLIVED, KEY_SHARED],
+		build: (generated: HookHistory): HookHistory => ({
+			freeze: generated.freeze,
+			sortArrays: true,
+			pool: [
+				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 0 }]] },
+				{ kind: "tuple", items: [{ kind: "date", time: 0, instance: 1 }, 0] },
+			],
+			commands: [hookHashOf(0), hookHashOf(1), { kind: "drop", slot: 0 }, { kind: "gc" }, hookHashOf(1)],
+		}),
+	},
+];
+
+const BESIDE_PRIMITIVE = hookConstructed[0].name;
+const REENTRY = hookConstructed[4].name;
+const GONE_BEFORE_CLEANUP = hookConstructed[5].name;
+const SORTED_OUTLIVED = hookConstructed[6].name;
+const SEEN_AGAIN = hookConstructed[1].name;
+const THROWN = hookConstructed[2].name;
+
+const hookHistories = {
+	arbitrary: hookArbitrary,
+	states: HOOK_STATES,
+	runs: 15,
+	fixedSeeds: [20261209],
+	constructed: hookConstructed,
+	bases: 1,
+};
+
+function corruptHook(
+	trace: ReadonlyArray<Observation>,
+	step: number,
+	change: (hash: HookObservation) => HookObservation,
+): ReadonlyArray<Observation> {
+	return trace.map((observation) =>
+		observation.checkpoint === "hash" && (observation.value as HookObservation).step === step
+			? { checkpoint: "hash", value: change(observation.value as HookObservation) }
+			: observation,
+	);
+}
+
+function hookReached(plan: HookPlan, trace: ReadonlyArray<Observation>, expected: HookExpected): Array<string> {
+	const states = new Set(expected.reach);
+	for (const observation of trace) {
+		if (observation.checkpoint !== "gc") continue;
+		const { step, cleared = [] } = observation.value as GcObservation;
+		const gone = new Set(expected.walks.filter((walk) => cleared.includes(walk.step)).flatMap((walk) => walk.keys));
+		const end = plan.steps.findIndex((entry, index) => index > step && entry.kind !== "hash" && entry.kind !== "drop");
+		const later = expected.walks.filter(
+			(walk) => walk.step > step && (end === -1 || walk.step < end) && walk.keys.some((hookKey) => gone.has(hookKey)),
+		);
+		if (later.some((walk) => walk.threw)) states.add(KEY_GONE_THREW);
+		if (later.some((walk) => !walk.threw)) states.add(KEY_GONE_RETURNED);
+	}
+	return [...states];
+}
+
+const hookShared = {
+	resolve: resolveHook,
+	model: hookModel,
+	reached: hookReached,
+	timeout: TIMEOUT_MS,
+};
+
+oracleProperty({
+	...hookShared,
+	driver: (plan: HookPlan, observe: (checkpoint: string, value: unknown) => void) => hookDriver(plan, observe),
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-leaf-hook",
+	law: {
+		statement:
+			"For every leaf hook and every two inputs that are equal after each nested non-record object is replaced by its hook key, æ returns one reference, and each such position in the result holds the first instance seen for that key. When the hook returns the object, two different instances never match. When the hook throws or returns an object that is not the input, æ throws and the state that ref exposes is unchanged.",
+		authority:
+			"README.md:48-68 (leaf option). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: a hook key is tagged by its kind, so Date(0) never matches the number 0 or the string \"0\"; a key is released when no live result holds it, and destroy() starts over.",
+		limits:
+			"One hook per history family: Date by valueOf(), Tag by a string, bigint or boolean key, Box by identity, Refused throws, Other returns a new object. Once every holder of a key was dropped, a position may hold any instance that held the key in the epoch, or its own. Under sortArrays every tuple is hashed with its items in one order. No functions, no key mutated while in use. gc is forced with gc() and short timeouts.",
+	},
+	histories: hookHistories,
+	check: checkLeafHook,
+	calibrations: [
+		{
+			name: "equal held data with Dates of one time get different references",
+			law: L12,
+			history: { constructed: SEEN_AGAIN },
+			corrupt: (trace) => corruptHook(trace, 8, (hash) => ({ ...hash, sameAs: [] })),
+		},
+		{
+			name: "a position keeps its own Date instead of the first instance seen",
+			law: L12,
+			history: { constructed: SEEN_AGAIN },
+			corrupt: (trace) =>
+				corruptHook(trace, 1, (hash) => ({ ...hash, instances: { ...hash.instances, a: "date:0#1" } })),
+		},
+		{
+			name: "two Box instances share a reference",
+			law: L12,
+			history: { constructed: SEEN_AGAIN },
+			corrupt: (trace) => corruptHook(trace, 3, (hash) => ({ ...hash, sameAs: [2] })),
+		},
+		{
+			name: "Date(0) shares a reference with the number 0",
+			law: L12,
+			history: { constructed: BESIDE_PRIMITIVE },
+			corrupt: (trace) => corruptHook(trace, 1, (hash) => ({ ...hash, sameAs: [0] })),
+		},
+		{
+			name: "the hook's own error is replaced by a TypeError",
+			law: L12,
+			history: { constructed: THROWN },
+			corrupt: (trace) => corruptHook(trace, 0, (hash) => ({ ...hash, error: "TypeError: haesh cannot hash" })),
+		},
+		{
+			name: "æ returns when the hook returns another object",
+			law: L12,
+			history: { constructed: THROWN },
+			corrupt: (trace) => corruptHook(trace, 1, () => ({ step: 1, sameAs: [], instances: {} })),
+		},
+		{
+			name: "a throwing walk leaves its nested record and new keys behind",
+			law: L12,
+			history: { constructed: THROWN },
+			corrupt: (trace) => corruptHook(trace, 0, (hash) => ({ ...hash, unchanged: false })),
+		},
+		{
+			name: "a key whose first instance is gone keeps the instance of a walk that threw",
+			law: L12,
+			history: { constructed: GONE_BEFORE_CLEANUP },
+			corrupt: (trace) =>
+				corruptHook(trace, 4, (hash) => ({ ...hash, instances: { ...hash.instances, a: "date:0#0" } })),
+		},
+		{
+			name: "a throwing walk drops a dead leaf it replaced",
+			law: L12,
+			history: { constructed: GONE_BEFORE_CLEANUP },
+			corrupt: (trace) => corruptHook(trace, 3, (hash) => ({ ...hash, unchanged: false })),
+		},
+		{
+			name: "a sorted tuple loses its hook key when the record it shared the key with is collected",
+			law: L12,
+			history: { constructed: SORTED_OUTLIVED },
+			corrupt: (trace) => corruptHook(trace, 4, (hash) => ({ ...hash, sameAs: [] })),
+		},
+	],
+});
+
+function checkNoReentry(plan: HookPlan, trace: ReadonlyArray<Observation>): Verdict {
+	for (const observation of trace) {
+		if (observation.checkpoint !== "hash") continue;
+		const hash = observation.value as HookObservation;
+		const returned = (hash.inner ?? []).find((outcome) => outcome !== "TypeError");
+		if (returned === undefined) continue;
+		return violation("hash", `an æ call from the hook during step ${hash.step} did not throw a TypeError`, L5, {
+			actual: returned,
+			expected: "TypeError",
+		});
+	}
+	return pass;
+}
+
+oracleProperty({
+	...hookShared,
+	driver: (plan: HookPlan, observe: (checkpoint: string, value: unknown) => void) => hookDriver(plan, observe),
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-no-throw-leaf-hook",
+	law: {
+		statement:
+			"For every record or tuple made of records, tuples, strings, numbers, bigints, booleans, null and undefined, æ returns without throwing, also for æ(æ(d)) and nested parts, and no cleanup callback of the instance throws asynchronously. æ throws a TypeError when it is called during a walk, from a leaf hook or a getter.",
+		authority:
+			"README.md:74 (a call during a walk throws). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: a nested æ call throws and leaves the walk state alone; the outer call fails the normal way if the hook lets the error through, or goes on if the hook catches it.",
+		limits:
+			"Leaf hook histories: this property judges the sentence about calls during a walk; the hashes that the hook keeps are judged by L12. Only the hook calls æ during a walk; getters are covered by tests/index.test.ts.",
+	},
+	histories: hookHistories,
+	check: checkNoReentry,
+	calibrations: [
+		{
+			name: "an æ call from the hook during a walk returns",
+			law: L5,
+			history: { constructed: REENTRY },
+			corrupt: (trace) => corruptHook(trace, 0, (hash) => ({ ...hash, inner: ["returned"] })),
+		},
+	],
+});
+
+oracleProperty({
+	...hookShared,
+	driver: (plan: HookPlan, observe: (checkpoint: string, value: unknown) => void) => hookDriver(plan, observe, true),
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-ref-state-empties-leaf-hook",
+	law: {
+		statement:
+			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, string_id_Map, and leaf_key_Map are empty.",
+		authority:
+			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:41-44 and 48-68 (leaf and ref options) and README.md:78 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+		limits:
+			"Leaf hook histories: by-value keys and identity instances, walks that throw part way, hooks that call æ during the walk. The identity WeakMap cannot be counted. The driver keeps its pooled instances to the end. gc is forced with gc() and short timeouts.",
+	},
+	histories: hookHistories,
+	check: checkStateEmpty,
+	calibrations: [
+		{
+			name: "a released hook key stays in leaf_key_Map",
+			law: L10,
+			history: { constructed: SEEN_AGAIN },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "state"
+						? { checkpoint: "state", value: { ...(observation.value as StateObservation), leaf_key_Map: 1 } }
 						: observation,
 				),
 		},
