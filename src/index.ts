@@ -87,12 +87,13 @@ export function createHaesh(options: CreateOptions = {}) {
 		token: string;
 		maps: Trie[]; // maps[0] is the trie root, maps[maps.length-1] holds LEAF
 		edges: unknown[]; // edges[i] connects maps[i] -> maps[i+1]
-	}>(({ token, maps, edges }) => {
+		sums: Map<string, LeafEntry>;
+	}>(({ token, maps, edges, sums }) => {
 		const leaf = maps[maps.length - 1];
 		const entry = leaf.get(LEAF) as LeafEntry | undefined;
 		if (entry && entry.ref.deref() === undefined) {
 			leaf.delete(LEAF);
-			state.sum_node_Map.delete(token);
+			sums.delete(token);
 			for (let i = maps.length - 1; i > 0; i--) {
 				if (maps[i].size !== 0) break;
 				maps[i - 1].delete(edges[i - 1]);
@@ -148,7 +149,7 @@ export function createHaesh(options: CreateOptions = {}) {
 		leaf.set(LEAF, entry);
 		state.sum_node_Map.set(token, entry);
 		state.node_token_Map.set(node, token);
-		registry.register(node, { token, maps, edges });
+		registry.register(node, { token, maps, edges, sums: state.sum_node_Map });
 		out = node;
 		return token;
 	}
@@ -320,9 +321,9 @@ export function createHaesh(options: CreateOptions = {}) {
 	function destroy(): void {
 		state.string_id_Map.clear();
 		state.function_id_Map.clear();
-		state.object_trie.clear();
-		state.array_trie.clear();
-		state.sum_node_Map.clear();
+		state.object_trie = new Map();
+		state.array_trie = new Map();
+		state.sum_node_Map = new Map();
 		state.node_token_Map = new WeakMap();
 		state.input_node_Map = new WeakMap();
 		function_instance_Map = new WeakMap();
