@@ -261,6 +261,17 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 	const storedLeaves: StoredLeaf[] = [];
 	let walking = false;
 
+	function resetWalk(): void {
+		out = undefined;
+		createdEdges.length = 0;
+		createdStrings.length = 0;
+		createdOrdinals.length = 0;
+		createdKeys.length = 0;
+		replacedRefs.length = 0;
+		storedLeaves.length = 0;
+		walkKeys.clear();
+	}
+
 	function rollBackWalk(): void {
 		for (let i = storedLeaves.length - 1; i >= 0; i--) {
 			const stored = storedLeaves[i];
@@ -480,23 +491,26 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 			throw new TypeError(`haesh cannot hash ${TO_STRING.call(value)}`);
 		}
 		let node: object;
+		walking = true;
 		try {
-			walking = true;
 			edgeOf(value);
 			node = out as object;
 		} catch (error) {
-			rollBackWalk();
-			throw error;
-		} finally {
 			walking = false;
-			out = undefined;
-			createdEdges.length = 0;
-			createdStrings.length = 0;
-			createdOrdinals.length = 0;
-			createdKeys.length = 0;
-			replacedRefs.length = 0;
-			storedLeaves.length = 0;
-			walkKeys.clear();
+			rollBackWalk();
+			resetWalk();
+			throw error;
+		}
+		walking = false;
+		out = undefined;
+		if (
+			createdEdges.length !== 0 ||
+			storedLeaves.length !== 0 ||
+			createdStrings.length !== 0 ||
+			createdOrdinals.length !== 0 ||
+			walkKeys.size !== 0
+		) {
+			resetWalk();
 		}
 		if (node !== value) state.input_node_Map.set(value, node);
 		return node as ReadonlyDeep<T>;
