@@ -79,22 +79,22 @@ Clears all internal state. Usable directly as a React `useEffect` cleanup. Usual
 
 ## Performance
 
-Numbers from `bun run benchmark.honest.ts` (Bun, Apple Silicon, mixed ~70k-node dataset; each value is the median across 5 runs). Slowdown is relative to creating a bare shallow object — the cheapest thing you could do instead. Rows marked `æ` are haesh; the rest are baselines, sorted by cost.
+Numbers from `bun run benchmark.honest.ts` (Bun 1.3.13, Apple M5, mixed ~70k-node dataset; each value is the median across 5 runs with more than 85% CPU idle). Slowdown is relative to creating a bare shallow object — the cheapest thing you could do instead. Rows marked `æ` are haesh; the rest are baselines, sorted by cost.
 
 | scenario | time | operations/sec | slowdown |
 | --- | --- | --- | --- |
-| bare object creation `{ ...obj }` | ~18 ns | ~57,000,000 | 1x |
-| bare array creation `[...arr]` | ~19 ns | ~53,000,000 | ~1x |
-| `æ` warm hit, same input instance re-hashed (unchanged props object) | ~37 ns | ~27,000,000 | ~2.1x |
-| frozen object `Object.freeze({ ...obj })` | ~38 ns | ~26,000,000 | ~2.2x |
-| `æ` warm hit, canonical value (identity) | ~49 ns | ~20,000,000 | ~2.8x |
-| `æ` warm hit, shallow-fresh object with canonical children — the typical re-render | ~630 ns | ~1,600,000 | ~36x |
-| building a fresh deep tree (per record) | ~760 ns | ~1,300,000 | ~43x |
-| deep-equal check (what `useMemo` comparison costs) | ~780 ns | ~1,300,000 | ~44x |
-| `æ` warm hit, fully fresh deep tree (every node rebuilt) | ~4,200 ns | ~240,000 | ~237x |
-| `æ` cold miss (first time a structure is seen) | ~11,300 ns | ~88,000 | ~640x |
+| bare object creation `{ ...obj }` | ~20 ns | ~51,000,000 | 1x |
+| bare array creation `[...arr]` | ~17 ns | ~58,000,000 | ~0.9x |
+| `æ` warm hit, same input instance re-hashed (unchanged props object) | ~41 ns | ~24,000,000 | ~2.1x |
+| frozen object `Object.freeze({ ...obj })` | ~38 ns | ~26,000,000 | ~1.9x |
+| `æ` warm hit, canonical value (identity) | ~61 ns | ~16,000,000 | ~3.1x |
+| `æ` warm hit, shallow-fresh object with canonical children — the typical re-render | ~710 ns | ~1,400,000 | ~36x |
+| building a fresh deep tree (per record) | ~770 ns | ~1,300,000 | ~39x |
+| deep-equal check (what `useMemo` comparison costs) | ~820 ns | ~1,200,000 | ~42x |
+| `æ` warm hit, fully fresh deep tree (every node rebuilt) | ~4,800 ns | ~210,000 | ~244x |
+| `æ` cold miss (first time a structure is seen) | ~20,900 ns | ~48,000 | ~1,060x |
 
-Reading the table: re-hashing an unchanged input costs about the same as `Object.freeze` on a bare object (~2x bare creation), and hashing a shallow-fresh object with canonical children (~630 ns) is cheaper than the deep-equal check it replaces (~780 ns) — and even slightly cheaper than building the fresh deep tree you'd be comparing (~760 ns). Hashing a deep tree of entirely fresh objects every time is the slow path — it costs about 5.5x the tree's own construction — so structure updates to reuse canonical children (build bottom-up, or spread an already-canonical object).
+Reading the table: re-hashing an unchanged input costs about the same as `Object.freeze` on a bare object (~2x bare creation), and hashing a shallow-fresh object with canonical children (~710 ns) is cheaper than the deep-equal check it replaces (~820 ns) — and even slightly cheaper than building the fresh deep tree you'd be comparing (~770 ns). Hashing a deep tree of entirely fresh objects every time is the slow path — it costs about 6.3x the tree's own construction — so structure updates to reuse canonical children (build bottom-up, or spread an already-canonical object).
 
 One memory note: a canonical value stays alive at least as long as any input instance it was derived from — dropping all references to both frees it automatically.
 
