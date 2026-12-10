@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHaesh, type ObjectValue, type State, type TableEntry } from "../src";
+import { createHaesh, type Haesh, type ObjectValue, type State, type TableEntry } from "../src";
 
 test("records: key order does not matter, values do", () => {
 	const [æ] = createHaesh();
@@ -159,7 +159,8 @@ test("leaf keys a Date by valueOf and keeps the first instance", () => {
 
 test("the leaf parameter type sets what æ accepts", () => {
 	const [dated] = createHaesh({ leaf: (value: Date | Function) => (value instanceof Date ? value.valueOf() : value) });
-	expect(() => dated({ at: new Date(0), f: () => 1 })).not.toThrow();
+	const typed: Haesh<Date | Function> = dated;
+	expect(() => typed({ at: new Date(0), f: () => 1 })).not.toThrow();
 	// @ts-expect-error
 	expect(dated({ m: new Map() })).toBeDefined();
 	const [plain] = createHaesh();

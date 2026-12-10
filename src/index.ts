@@ -166,12 +166,39 @@ function sortedOrder(keys: string[]): number[] | undefined {
 	return undefined;
 }
 
+/** The `æ` function that `createHaesh` returns. */
+export interface Haesh<Leaf extends object = Function> {
+	/**
+	 * Returns the canonical node for the structure of `value`.
+	 *
+	 * @param previous A canonical value that this instance returned earlier,
+	 * used as a hint: subtrees equal to it are reused without hashing them
+	 * again. A value that is not canonical in this instance, or that comes
+	 * from another instance or from before `destroy()`, is ignored. The hint
+	 * never changes the result.
+	 */
+	<
+		T extends
+			| null
+			| undefined
+			| ObjectValue<Leaf>
+			| ArrayValue<Leaf>
+			| ReadonlyDeep<ObjectValue<Leaf>>
+			| ReadonlyDeep<ArrayValue<Leaf>>
+	>(
+		value: T,
+		previous?: unknown
+	): ReadonlyDeep<T>;
+}
+
 /**
  * `Leaf` types the nested objects that `æ` accepts besides records, tuples
  * and primitives. It is inferred from the parameter type of the `leaf`
  * option, for example `leaf: (value: Date | Function) => ...`.
  */
-export function createHaesh<Leaf extends object = Function>(options: CreateOptions<Leaf> = {}) {
+export function createHaesh<Leaf extends object = Function>(
+	options: CreateOptions<Leaf> = {}
+): readonly [Haesh<Leaf>, () => void] {
 	const freeze = options.freeze ?? false;
 	const sortArrays = options.sortArrays ?? false;
 	const leafKeyOf = (options.leaf ?? defaultLeaf) as (value: object) => unknown;
