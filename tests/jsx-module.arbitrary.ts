@@ -133,7 +133,7 @@ export interface Hook {
 
 /**
  * The directive prologue of a function body. `strictThenNoHaesh` is
- * `"use strict"; "use no haesh"`, the shape of LIMIT-DIRECTIVE-POSITION.
+ * `"use strict"; "use no haesh"`, which opts out like `noHaesh`.
  */
 export type Directive = "none" | "noHaesh" | "strict" | "strictThenNoHaesh";
 
@@ -196,8 +196,8 @@ export type FileDirective = "none" | "first" | "afterStrict";
 
 /**
  * An import from "haesh-react/runtime" that the module already has.
- * `canonAlias`, `typeOnly` and `namespace` are the shapes of
- * LIMIT-IMPORT-ALIAS, LIMIT-IMPORT-TYPE and LIMIT-IMPORT-NAMESPACE.
+ * `canonAlias`, `typeOnly` and `namespace` are shapes the plugin must not
+ * merge its bare helpers into.
  */
 export type RuntimeImport = "none" | "canon" | "canonMemo" | "canonAlias" | "typeOnly" | "namespace";
 
