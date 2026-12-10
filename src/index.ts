@@ -469,7 +469,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 				return HASH_UNDEFINED;
 			case "bigint":
 				out = value;
-				return Number(BigInt.asIntN(32, value)) ^ HASH_NAN;
+				return hashString(value.toString()) ^ HASH_NAN;
 			case "function":
 				return hashOfLeaf(value);
 			default:
