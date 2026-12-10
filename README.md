@@ -8,7 +8,7 @@ A tiny library for stable object and array references — Records and Tuples wit
 - **Records** (objects) are unordered: `æ({ a: 1, b: 2 }) === æ({ b: 2, a: 1 })`
 - **Tuples** (arrays) are ordered: `æ([1, 2, 3]) !== æ([3, 2, 1])`
 - Nested values are canonicalized automatically and shared: `æ({ a: { b: 1 } }).a === æ({ b: 1 })`
-- Functions are allowed as values, matched by their source text (or by reference with `functions: "identity"`)
+- Functions are allowed as values and matched by instance: two function instances are never equal, even with the same source
 - Memory is reclaimed automatically: canonical values are held via `WeakRef` and dropped once nothing references them — no timers, no manual cleanup needed
 - Structural lookup is a trie of Maps — no string key is built or hashed per value, and re-hashing the same input instance (an unchanged props object) is a single `WeakMap` lookup
 
@@ -38,16 +38,14 @@ const [æ, destroy] = createHaesh({
 	freeze: false,
 	// Treat arrays as unordered multisets instead of ordered Tuples.
 	sortArrays: false, // default: false
-	// Match functions by "source" text (default) or by "identity" (reference).
-	// Use "identity" when hashed data may contain closures — same-source
-	// closures can capture different values and must not compare equal.
-	functions: "source",
 	// Optional reference to the internal state (tests, debugging)
 	ref: (state) => {},
 });
 ```
 
 ### `æ(value)`
+
+haesh copies records and tuples by structure and compares leaves with `===`. Leaves are strings, numbers, bigints, booleans, `null`, `undefined` and functions, so two function instances are never equal even with the same source. An inline callback is a new instance on every render, so a props object holding one gets a new canonical record each render; use stable callbacks (for example `useCallback`) to memoize.
 
 Returns the canonical reference for `value`, typed `ReadonlyDeep<T>`. Accepts objects and arrays (nested values may also be strings, numbers, bigints, booleans, `null`, `undefined`, and functions). `null` and `undefined` pass through. Anything else throws a `TypeError`.
 

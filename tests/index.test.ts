@@ -85,24 +85,17 @@ test("primitive types via arrays", () => {
 	expect(æ([1n])).toBe(æ([1n]));
 	expect(æ([1n])).not.toBe(æ([2n]));
 	expect(æ([1])).not.toBe(æ([1n] as any)); // number 1 vs bigint 1
-	expect(æ([() => {}])).toBe(æ([() => {}]));
-	expect(æ([() => {}])).not.toBe(æ([() => ""]));
 });
 
-test("functions: source mode (default) matches same-source closures", () => {
+test("functions are matched by instance, never by source", () => {
 	const [æ] = createHaesh();
 	const make = (n: number) => () => n;
-	// same source, different captured value — equal in source mode
-	expect(æ([make(1)])).toBe(æ([make(2)]));
-});
-
-test("functions: identity mode matches by reference only", () => {
-	const [æ] = createHaesh({ functions: "identity" });
-	const make = (n: number) => () => n;
 	const fn = make(1);
+	const bound = function original() {}.bind(null);
 	expect(æ([fn])).toBe(æ([fn]));
-	// same source, different instance — NOT equal in identity mode
 	expect(æ([make(1)])).not.toBe(æ([make(1)]));
+	expect(æ([bound])).toBe(æ([bound]));
+	expect(æ([bound])).not.toBe(æ([function original() {}.bind(null)]));
 	expect(æ({ on: fn, a: 1 })).toBe(æ({ a: 1, on: fn }));
 });
 
