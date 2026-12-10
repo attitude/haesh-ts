@@ -264,6 +264,34 @@ const constructed = [
 		build: built(oneComponent("canon", OBJECT_PROP), MEMO_AND_CANON),
 	},
 	{
+		name: "existing import { __haeshCanon as canonAlias }, memo and canonicalizeJsxProps",
+		enters: [MEMO_SITE, PROP_SITE, EXISTING_IMPORT],
+		build: built(oneComponent("canonAlias", OBJECT_PROP), MEMO_AND_CANON),
+	},
+	{
+		name: "existing import type { Foo }, memo and canonicalizeJsxProps",
+		enters: [MEMO_SITE, PROP_SITE],
+		build: built(oneComponent("typeOnly", OBJECT_PROP), MEMO_AND_CANON),
+	},
+	{
+		name: "existing import * as R, memo and canonicalizeJsxProps",
+		enters: [MEMO_SITE, PROP_SITE],
+		build: built(oneComponent("namespace", OBJECT_PROP), MEMO_AND_CANON),
+	},
+	{
+		name: "one useMemo dependency, canonicalizeHookDeps",
+		enters: [DEP_SITE],
+		build: built(oneComponent("none", block(host(attrsOf([])), { hooks: [hookOf("useMemo", [ident("p_local")])] })), {
+			...ALL_OFF,
+			canonicalizeHookDeps: true,
+		}),
+	},
+	{
+		name: '"use strict"; "use no haesh" over an object prop, all options on',
+		enters: [FUNCTION_DIRECTIVE, MEMO_SITE],
+		build: built(oneComponent("none", { ...OBJECT_PROP, directive: "strictThenNoHaesh" }), ALL_ON),
+	},
+	{
 		name: "opted-out function declarations and default export, all options on",
 		enters: [FUNCTION_DIRECTIVE, MEMO_SITE],
 		build: built(
