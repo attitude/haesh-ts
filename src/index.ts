@@ -87,9 +87,9 @@ function mix(hash: number, value: number): number {
 	return (Math.imul(hash, 5) + 0xe6546b64) | 0;
 }
 
-function hashString(value: string): number {
+function hashString(value: string, seed: number): number {
 	const length = value.length;
-	let hash = 0x811c9dc5 ^ length;
+	let hash = seed ^ length;
 	let i = 1;
 	for (; i < length; i += 2) {
 		hash = Math.imul(hash ^ (value.charCodeAt(i - 1) | (value.charCodeAt(i) << 16)), 0x9e3779b1);
@@ -156,6 +156,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 	const freeze = options.freeze ?? false;
 	const sortArrays = options.sortArrays ?? false;
 	const leafKeyOf = (options.leaf ?? defaultLeaf) as (value: object) => unknown;
+	const seed = (Math.random() * 0x100000000) | 0;
 
 	let table = new Map<number, NodeEntry>();
 	let nodeEntries = new WeakMap<object, NodeEntry>();
@@ -355,10 +356,10 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		const keys = sortedKeys(value);
 		const length = keys.length;
 		const base = top;
-		let hash = mix(SEED_OBJECT, length);
+		let hash = mix(SEED_OBJECT ^ seed, length);
 		for (let i = 0; i < length; i++) {
 			const key = keys[i];
-			hash = mix(hash, hashString(key));
+			hash = mix(hash, hashString(key, seed));
 			hash = mix(hash, hashOf(value[key]));
 			valueStack[top++] = out;
 		}
@@ -403,7 +404,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 	function hashOfArray(value: unknown[]): number {
 		const length = value.length;
 		const base = top;
-		let hash = mix(SEED_ARRAY, length);
+		let hash = mix(SEED_ARRAY ^ seed, length);
 		let order: number[] | undefined;
 		if (sortArrays && length > 1) {
 			order = new Array(length);
@@ -457,7 +458,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 			}
 			case "string":
 				out = value;
-				return hashString(value);
+				return hashString(value, seed);
 			case "number":
 				out = value;
 				return hashNumber(value);
@@ -469,7 +470,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 				return HASH_UNDEFINED;
 			case "bigint":
 				out = value;
-				return hashString(value.toString()) ^ HASH_NAN;
+				return hashString(value.toString(), seed) ^ HASH_NAN;
 			case "function":
 				return hashOfLeaf(value);
 			default:

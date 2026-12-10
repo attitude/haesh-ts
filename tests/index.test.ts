@@ -240,6 +240,16 @@ test("destroy throws when a leaf hook or a getter calls it during a walk", () =>
 	expect(æ({ x: 1 })).toBe(held);
 });
 
+test("each instance hashes with its own seed", () => {
+	const states: State[] = [];
+	const instances = [0, 1].map(() => createHaesh({ ref: (s) => states.push(s) })[0]);
+	const inputs = ["a", "user-1", "user-2"].map((text) => ({ text }));
+	for (const æ of instances) for (const input of inputs) æ(input);
+	const [first, second] = states.map((state) => [...state.node_table.keys()]);
+	expect(first).toHaveLength(3);
+	expect(first.filter((hash) => second.includes(hash))).toEqual([]);
+});
+
 test("a large set of distinct timestamps hashes in linear time", () => {
 	const [æ] = createHaesh();
 	const base = Date.UTC(2026, 0, 1);
