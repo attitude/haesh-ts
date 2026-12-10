@@ -371,7 +371,11 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 			const key = keys[i];
 			map = step(map, key); // key level: raw property name
 			const edge = edgeOf(value[key]);
-			copy[key] = out;
+			if (key === "__proto__") {
+				Object.defineProperty(copy, key, { value: out, enumerable: true, writable: true, configurable: true });
+			} else {
+				copy[key] = out;
+			}
 			map = step(map, edge); // value level
 		}
 
