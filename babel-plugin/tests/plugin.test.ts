@@ -99,9 +99,9 @@ describe("import injection", () => {
 	test("8b. runtimeModule option controls the injected import source", () => {
 		const out = run(`export function App() { return <div/> }`, {
 			memo: true,
-			runtimeModule: "vite-plugin-haesh/runtime",
+			runtimeModule: "custom-runtime",
 		});
-		expect(out).toContain(`from "vite-plugin-haesh/runtime"`);
+		expect(out).toContain(`from "custom-runtime"`);
 		expect(out).not.toContain("haesh-react/runtime");
 	});
 });

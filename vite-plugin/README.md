@@ -4,6 +4,8 @@ A Vite plugin that auto-memoizes React components using [haesh](../README.md) st
 
 ## Usage
 
+Install `haesh-react` as a dependency of your app too. The plugin adds `haesh-react/*` imports to your source files.
+
 ```ts
 // vite.config.ts
 import react from "@vitejs/plugin-react";
@@ -33,7 +35,7 @@ haesh({
 });
 ```
 
-The full catalog — including the JSX-runtime approaches (`jsxImportSource: "vite-plugin-haesh"` or `"vite-plugin-haesh/memo"`), the Babel-free `react` alias shim (`vite-plugin-haesh/react`), `useHaeshState` (`vite-plugin-haesh/hooks`), `"use no haesh"` directives, measured overhead, and the judged winner — is in [APPROACHES.md](./APPROACHES.md).
+The full catalog — including the JSX-runtime approaches (`jsxImportSource: "haesh-react"` or `"haesh-react/memo"`), the Babel-free `react` alias shim (`haesh-react/react`), `useHaeshState` (`haesh-react/hooks`), `"use no haesh"` directives, measured overhead, and the judged winner — is in [APPROACHES.md](./APPROACHES.md).
 
 ## The two original ideas
 

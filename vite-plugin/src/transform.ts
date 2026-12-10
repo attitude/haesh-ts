@@ -38,7 +38,6 @@ export function transform(
 					memo: options.memo,
 					canonicalizeJsxProps: options.canonicalizeJsxProps,
 					canonicalizeHookDeps: options.canonicalizeHookDeps ?? false,
-					runtimeModule: "vite-plugin-haesh/runtime",
 				},
 			],
 		],

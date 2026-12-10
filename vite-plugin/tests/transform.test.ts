@@ -6,7 +6,7 @@ import { transform, type ResolvedOptions } from "../src/transform.ts";
 const both: ResolvedOptions = { memo: true, canonicalizeJsxProps: true };
 
 describe("vite transform wrapper", () => {
-	test("1. wraps components and injects the vite-plugin-haesh/runtime import", () => {
+	test("1. wraps components and injects the haesh-react/runtime import", () => {
 		const out = transform(
 			`export function App() { return <div style={{ a: 1 }} /> }`,
 			"App.tsx",
@@ -15,7 +15,7 @@ describe("vite transform wrapper", () => {
 		expect(out).not.toBeNull();
 		expect(out!.code).toContain("__haeshMemo(function App");
 		expect(out!.code).toContain("__haeshCanon(");
-		expect(out!.code).toContain(`from "vite-plugin-haesh/runtime"`);
+		expect(out!.code).toContain(`from "haesh-react/runtime"`);
 		expect(out!.map).toBeTruthy(); // source map produced
 	});
 

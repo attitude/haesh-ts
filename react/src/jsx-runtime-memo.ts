@@ -1,5 +1,5 @@
 // Approach E: automatic JSX runtime that canonicalizes props AND auto-memoizes
-// plain function components. Wire via `jsxImportSource: "vite-plugin-haesh/memo"`.
+// plain function components. Wire via `jsxImportSource: "haesh-react/memo"`.
 import { Fragment, jsx as reactJsx, jsxs as reactJsxs } from "react/jsx-runtime";
 import { memo } from "react";
 import { __haeshPropsEqual } from "./runtime.ts";
