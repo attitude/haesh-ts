@@ -4,7 +4,7 @@ A Vite plugin that auto-memoizes React components using [haesh](../README.md) st
 
 ## Usage
 
-Install `haesh-react` as a dependency of your app too. The plugin adds `haesh-react/*` imports to your source files.
+Install `haesh-react` in your app too. It is a peer dependency: the plugin adds `haesh-react/*` imports to your source files.
 
 ```ts
 // vite.config.ts

@@ -10,10 +10,9 @@
 	"scripts": { "test": "bun test" },
 	"dependencies": {
 		"@babel/core": "^7",
-		"babel-plugin-haesh": "workspace:*",
-		"haesh-react": "workspace:*"
+		"babel-plugin-haesh": "workspace:*"
 	},
-	"peerDependencies": { "react": ">=18" },
+	"peerDependencies": { "haesh-react": "^0.1.0", "react": ">=18" },
 	"devDependencies": {
 		"@types/babel__core": "^7",
 		"@types/react": "^19",

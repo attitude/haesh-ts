@@ -29,6 +29,7 @@
       },
       "peerDependencies": {
         "@babel/core": "^7",
+        "haesh-react": "^0.1.0",
       },
     },
     "react": {
@@ -53,7 +54,6 @@
       "dependencies": {
         "@babel/core": "^7",
         "babel-plugin-haesh": "workspace:*",
-        "haesh-react": "workspace:*",
       },
       "devDependencies": {
         "@types/babel__core": "^7",
@@ -62,6 +62,7 @@
         "vite": "^6",
       },
       "peerDependencies": {
+        "haesh-react": "^0.1.0",
         "react": ">=18",
       },
     },

@@ -8,7 +8,7 @@
 		".": "./src/index.ts"
 	},
 	"scripts": { "test": "bun test" },
-	"peerDependencies": { "@babel/core": "^7" },
+	"peerDependencies": { "@babel/core": "^7", "haesh-react": "^0.1.0" },
 	"devDependencies": {
 		"@babel/core": "^7",
 		"@types/babel__core": "^7"
