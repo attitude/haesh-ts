@@ -91,6 +91,24 @@ function hashString(value: string, seed: number): number {
 	const length = value.length;
 	let hash = seed ^ length;
 	let i = 1;
+	if (length >= 32) {
+		let b = hash ^ 0x5bd1e995;
+		let c = hash ^ 0x27d4eb2f;
+		let d = hash ^ 0x165667b1;
+		for (; i + 6 < length; i += 8) {
+			hash = Math.imul(hash ^ (value.charCodeAt(i - 1) | (value.charCodeAt(i) << 16)), 0x9e3779b1);
+			b = Math.imul(b ^ (value.charCodeAt(i + 1) | (value.charCodeAt(i + 2) << 16)), 0x9e3779b1);
+			c = Math.imul(c ^ (value.charCodeAt(i + 3) | (value.charCodeAt(i + 4) << 16)), 0x9e3779b1);
+			d = Math.imul(d ^ (value.charCodeAt(i + 5) | (value.charCodeAt(i + 6) << 16)), 0x9e3779b1);
+			hash = Math.imul(hash ^ (hash >>> 15), 0x85ebca6b);
+			b = Math.imul(b ^ (b >>> 15), 0x85ebca6b);
+			c = Math.imul(c ^ (c >>> 15), 0x85ebca6b);
+			d = Math.imul(d ^ (d >>> 15), 0x85ebca6b);
+		}
+		hash = Math.imul(hash ^ ((b << 8) | (b >>> 24)), 0x9e3779b1);
+		hash = Math.imul(hash ^ ((c << 16) | (c >>> 16)), 0x9e3779b1);
+		hash = Math.imul(hash ^ ((d << 24) | (d >>> 8)), 0x9e3779b1);
+	}
 	for (; i < length; i += 2) {
 		hash = Math.imul(hash ^ (value.charCodeAt(i - 1) | (value.charCodeAt(i) << 16)), 0x9e3779b1);
 		hash = Math.imul(hash ^ (hash >>> 15), 0x85ebca6b);
