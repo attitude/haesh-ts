@@ -1,31 +1,19 @@
 import type { ReadonlyDeep } from "type-fest";
 
-// haesh — stable references for structurally-equal Records and Tuples.
-//
-// The structural cache is a trie of nested Maps — no per-node string key is
-// ever built or hashed. Node identity is a walk: object nodes alternate
-// key-level steps (raw property-name strings) and value-level steps; array
-// nodes take one value-level step per element. Value-level edge keys:
-//   numbers, bigints, booleans, null, undefined  -> raw values (type-distinct
-//                                                   under SameValueZero)
-//   strings   -> interned "s<id>"   (namespaced so they cannot collide with)
-//   leaf objects -> "i<id>" per instance, or "k<id>" per by-value leaf hook key
-//   objects   -> canonical token "#<id>" (a string, NOT the object itself —
-//                object edge keys would strongly pin children and break GC)
-//
-// The canonical node hangs off the terminal map under a private LEAF symbol,
-// held via WeakRef. When a node is collected, a FinalizationRegistry removes
-// the leaf and unwinds the recorded path, deleting trie maps that became
-// empty — dead structures leave no skeleton behind.
-//
-// Design: fast by default, safety opt-in.
-//   - freeze:     default OFF. Immutability is enforced statically via ReadonlyDeep.
-//   - sortArrays: default OFF. Arrays are ordered Tuples ([1,2] !== [2,1]).
-
-const LEAF = Symbol("leaf");
-
 const TO_STRING = Object.prototype.toString;
+const HAS_OWN = Object.prototype.hasOwnProperty;
 const IS_ARRAY = Array.isArray;
+
+const SEED_OBJECT = 0x2545f491;
+const SEED_ARRAY = 0x6c8e9cf5;
+const HASH_TRUE = 0x6a09e667;
+const HASH_FALSE = 0x3c6ef372;
+const HASH_UNDEFINED = 0x510e527f;
+const HASH_NULL = 0x1f83d9ab;
+const HASH_NAN = 0x7fc00000;
+
+const FLOAT = new Float64Array(1);
+const FLOAT_WORDS = new Int32Array(FLOAT.buffer);
 
 export interface CreateOptions<Leaf extends object = Function> {
 	freeze?: boolean;
@@ -43,48 +31,100 @@ export interface CreateOptions<Leaf extends object = Function> {
 	ref?: (state: State) => void;
 }
 
-interface LeafEntry {
-	token: string;
-	ref: WeakRef<object>;
-}
-
-type Trie = Map<unknown, unknown>; // edges -> Trie, plus [LEAF] -> LeafEntry
-
 /** A by-value key that the `leaf` option returns: equal keys match, and a key never matches a primitive leaf. */
 export type LeafKey = string | number | bigint | boolean;
 
-/** A by-value hook key: its trie token, how many stored nodes hold it, and the first instance seen for it. */
+/** A by-value hook key: its id, how many stored nodes hold it, and the first instance seen for it. */
 export interface KeyEntry {
 	key: LeafKey;
-	token: string;
+	token: number;
 	count: number;
 	ref: WeakRef<object>;
 }
 
-interface StoredLeaf {
-	leaf: Trie;
-	entry: LeafEntry;
-	previous: LeafEntry | undefined;
-	node: object;
-	strings: string[];
-	keys: KeyEntry[];
-}
-
-/** String tokens of one destroy() epoch: `ids` is the exposed string_id_Map, `counts` how many stored nodes hold each string. */
-interface StringTokens {
-	ids: Map<string, string>;
-	counts: Map<string, number>;
+/** A canonical node in the hash-cons table: a weak reference to the node, its structural hash and its id. */
+export interface TableEntry {
+	readonly hash: number;
+	readonly id: number;
+	readonly next: TableEntry | undefined;
+	deref(): object | undefined;
 }
 
 export interface State {
-	string_id_Map: Map<string, string>;
 	leaf_key_Map: Map<LeafKey, KeyEntry>;
-	object_trie: Trie;
-	array_trie: Trie;
-	/** token -> leaf, for observability + GC accounting (mirrors leaves) */
-	sum_node_Map: Map<string, LeafEntry>;
-	node_token_Map: WeakMap<object, string>;
+	/** structural hash -> chain of entries (linked by `next`); `size` counts hash buckets */
+	node_table: Map<number, TableEntry>;
+	node_entry_Map: WeakMap<object, TableEntry>;
 	input_node_Map: WeakMap<object, object>;
+}
+
+class NodeEntry extends WeakRef<object> implements TableEntry {
+	hash: number;
+	id: number;
+	size: number;
+	epoch: number;
+	next: NodeEntry | undefined;
+	keys: KeyEntry[] | undefined;
+	order: number[] | undefined;
+
+	constructor(node: object, hash: number, id: number, size: number, epoch: number) {
+		super(node);
+		this.hash = hash;
+		this.id = id;
+		this.size = size;
+		this.epoch = epoch;
+		this.next = undefined;
+		this.keys = undefined;
+		this.order = undefined;
+	}
+}
+
+function mix(hash: number, value: number): number {
+	let word = Math.imul(value, 0xcc9e2d51);
+	word = (word << 15) | (word >>> 17);
+	hash ^= Math.imul(word, 0x1b873593);
+	hash = (hash << 13) | (hash >>> 19);
+	return (Math.imul(hash, 5) + 0xe6546b64) | 0;
+}
+
+function hashString(value: string): number {
+	const length = value.length;
+	let hash = length;
+	if (length <= 32) {
+		for (let i = 0; i < length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
+		return hash;
+	}
+	const stride = (length / 24) | 0;
+	for (let i = 0; i < length - 8; i += stride) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
+	for (let i = length - 8; i < length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 0x01000193);
+	return hash;
+}
+
+function hashNumber(value: number): number {
+	if ((value | 0) === value) return value | 0;
+	if (value !== value) return HASH_NAN;
+	FLOAT[0] = value;
+	return FLOAT_WORDS[0] ^ FLOAT_WORDS[1];
+}
+
+function sameValueZero(a: unknown, b: unknown): boolean {
+	return a === b || (a !== a && b !== b);
+}
+
+function kindOf(value: unknown): number {
+	switch (typeof value) {
+		case "number":
+			return 0;
+		case "bigint":
+			return 1;
+		case "string":
+			return 2;
+		case "boolean":
+			return 3;
+		case "undefined":
+			return 4;
+	}
+	return value === null ? 5 : 6;
 }
 
 function defaultLeaf(value: object): unknown {
@@ -97,6 +137,17 @@ function isRecord(value: object): boolean {
 	return proto === Object.prototype || proto === null;
 }
 
+function sortedKeys(value: object): string[] {
+	const keys = Object.keys(value);
+	for (let i = 1; i < keys.length; i++) {
+		if (keys[i - 1] > keys[i]) {
+			keys.sort();
+			break;
+		}
+	}
+	return keys;
+}
+
 /**
  * `Leaf` types the nested objects that `æ` accepts besides records, tuples
  * and primitives. It is inferred from the parameter type of the `leaf`
@@ -107,119 +158,104 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 	const sortArrays = options.sortArrays ?? false;
 	const leafKeyOf = (options.leaf ?? defaultLeaf) as (value: object) => unknown;
 
+	let table = new Map<number, NodeEntry>();
+	let nodeEntries = new WeakMap<object, NodeEntry>();
 	const state: State = {
-		string_id_Map: new Map(),
 		leaf_key_Map: new Map(),
-		object_trie: new Map(),
-		array_trie: new Map(),
-		sum_node_Map: new Map(),
-		node_token_Map: new WeakMap(),
+		node_table: table,
+		node_entry_Map: nodeEntries,
 		input_node_Map: new WeakMap(),
 	};
 	options.ref?.(state);
 
-	let nextNodeId = 0;
+	let epoch = 0;
+	let nextId = 0;
 	let out: unknown;
-	// ordinals give a total order over edge keys for sortArrays
-	let nextOrdinal = 0;
-	const ordinal_Map = new Map<unknown, number>();
+	let identityIds = new WeakMap<object, number>();
+	const walkKeys = new Map<object, KeyEntry>();
+	const createdKeys: KeyEntry[] = [];
+	const replacedKeyEntries: KeyEntry[] = [];
+	const replacedKeyRefs: Array<WeakRef<object>> = [];
+	const addedEntries: NodeEntry[] = [];
+	const valueStack: unknown[] = [];
+	const hashStack: number[] = [];
+	let top = 0;
+	let sortBase = 0;
+	let walking = false;
 
-	// On finalization: drop the leaf, then unwind the recorded path deleting
-	// trie maps that became empty, so dead structures leave no skeleton behind.
-	const registry = new FinalizationRegistry<{
-		token: string;
-		maps: Trie[]; // maps[0] is the trie root, maps[maps.length-1] holds LEAF
-		edges: unknown[]; // edges[i] connects maps[i] -> maps[i+1]
-		sums: Map<string, LeafEntry>;
-		strings: StringTokens;
-		held: string[];
-		keys: Map<LeafKey, KeyEntry>;
-		heldKeys: KeyEntry[];
-	}>(({ token, maps, edges, sums, strings, held, keys, heldKeys }) => {
-		for (const value of held) releaseString(strings, value);
-		for (const entry of heldKeys) releaseKey(keys, entry);
-		const leaf = maps[maps.length - 1];
-		const entry = leaf.get(LEAF) as LeafEntry | undefined;
-		if (entry && entry.ref.deref() === undefined) {
-			leaf.delete(LEAF);
-			for (let i = maps.length - 1; i > 0; i--) {
-				if (maps[i].size !== 0) break;
-				maps[i - 1].delete(edges[i - 1]);
-			}
-		}
-		sums.delete(token);
+	const registry = new FinalizationRegistry<NodeEntry>(function finalize(entry) {
+		if (entry.epoch !== epoch) return;
+		releaseKeys(entry);
+		unlink(entry);
 	});
 
-	let nextStringId = 0;
-	let strings: StringTokens = { ids: state.string_id_Map, counts: new Map() };
-
-	function stringToken(value: string): string {
-		let token = state.string_id_Map.get(value);
-		if (token === undefined) {
-			token = "s" + nextStringId++;
-			state.string_id_Map.set(value, token);
-			createdStrings.push(value);
+	function releaseKeys(entry: NodeEntry): void {
+		const keys = entry.keys;
+		if (keys === undefined) return;
+		for (const key of keys) {
+			key.count--;
+			if (key.count === 0 && state.leaf_key_Map.get(key.key) === key) state.leaf_key_Map.delete(key.key);
 		}
-		return token;
 	}
 
-	function holdStrings(copy: object): string[] {
-		const held: string[] = [];
-		for (const value of Object.values(copy)) {
-			if (typeof value !== "string") continue;
-			held.push(value);
-			strings.counts.set(value, (strings.counts.get(value) ?? 0) + 1);
-		}
-		return held;
-	}
-
-	function holdKeys(copy: object): KeyEntry[] {
-		const held: KeyEntry[] = [];
-		for (const value of Object.values(copy)) {
-			if ((typeof value !== "object" && typeof value !== "function") || value === null) continue;
-			const entry = walkKeys.get(value);
-			if (entry === undefined) continue;
-			held.push(entry);
-			entry.count++;
-		}
-		return held;
-	}
-
-	function releaseKey(owner: Map<LeafKey, KeyEntry>, entry: KeyEntry): void {
-		entry.count--;
-		if (entry.count === 0 && owner.get(entry.key) === entry) owner.delete(entry.key);
-	}
-
-	function releaseString(owner: StringTokens, value: string): void {
-		const count = (owner.counts.get(value) ?? 0) - 1;
-		if (count > 0) {
-			owner.counts.set(value, count);
+	function unlink(entry: NodeEntry): void {
+		let previous = table.get(entry.hash);
+		if (previous === entry) {
+			if (entry.next === undefined) table.delete(entry.hash);
+			else table.set(entry.hash, entry.next);
 			return;
 		}
-		owner.counts.delete(value);
-		owner.ids.delete(value);
+		while (previous !== undefined) {
+			if (previous.next === entry) {
+				previous.next = entry.next;
+				return;
+			}
+			previous = previous.next;
+		}
 	}
 
-	let nextIdentityId = 0;
-	let nextKeyId = 0;
-	let identity_token_Map = new WeakMap<object, string>();
-	const walkKeys = new Map<object, KeyEntry>();
+	function holdKeys(entry: NodeEntry, base: number, length: number): void {
+		let keys: KeyEntry[] | undefined;
+		for (let i = 0; i < length; i++) {
+			const value = valueStack[base + i];
+			if ((typeof value !== "object" && typeof value !== "function") || value === null) continue;
+			const key = walkKeys.get(value);
+			if (key === undefined) continue;
+			key.count++;
+			(keys ??= []).push(key);
+		}
+		entry.keys = keys;
+	}
+
+	function store(node: object, hash: number, length: number, base: number): NodeEntry {
+		const id = nextId++;
+		const entry = new NodeEntry(node, hash, id, length, epoch);
+		entry.next = table.get(hash);
+		table.set(hash, entry);
+		nodeEntries.set(node, entry);
+		if (walkKeys.size !== 0) holdKeys(entry, base, length);
+		registry.register(node, entry);
+		addedEntries.push(entry);
+		out = node;
+		return entry;
+	}
 
 	function keyEntry(key: LeafKey, value: object): KeyEntry {
 		let entry = state.leaf_key_Map.get(key);
 		if (entry === undefined) {
-			entry = { key, token: "k" + nextKeyId++, count: 0, ref: new WeakRef(value) };
+			entry = { key, token: nextId++, count: 0, ref: new WeakRef(value) };
 			state.leaf_key_Map.set(key, entry);
 			createdKeys.push(entry);
 		} else if (entry.ref.deref() === undefined) {
-			replacedRefs.push([entry, entry.ref]);
+			replacedKeyEntries.push(entry);
+			replacedKeyRefs.push(entry.ref);
 			entry.ref = new WeakRef(value);
 		}
 		return entry;
 	}
 
-	function edgeOfLeaf(value: object): string {
-		const identity = identity_token_Map.get(value);
+	function hashOfLeaf(value: object): number {
+		const identity = identityIds.get(value);
 		if (identity !== undefined) {
 			out = value;
 			return identity;
@@ -228,10 +264,10 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		if (entry === undefined) {
 			const key = leafKeyOf(value);
 			if (key === value) {
-				const token = "i" + nextIdentityId++;
-				identity_token_Map.set(value, token);
+				const id = nextId++;
+				identityIds.set(value, id);
 				out = value;
-				return token;
+				return id;
 			}
 			switch (typeof key) {
 				case "string":
@@ -253,221 +289,203 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		return entry.token;
 	}
 
-	const createdEdges: Array<[Trie, unknown]> = [];
-	const createdStrings: string[] = [];
-	const createdOrdinals: unknown[] = [];
-	const createdKeys: KeyEntry[] = [];
-	const replacedRefs: Array<[KeyEntry, WeakRef<object>]> = [];
-	const storedLeaves: StoredLeaf[] = [];
-	let walking = false;
+	function idOf(value: object): number {
+		return nodeEntries.get(value)?.id ?? identityIds.get(value) ?? (walkKeys.get(value) as KeyEntry).token;
+	}
+
+	function compareValues(a: unknown, b: unknown): number {
+		const kind = kindOf(a) - kindOf(b);
+		if (kind !== 0) return kind;
+		switch (typeof a) {
+			case "number": {
+				const y = b as number;
+				if (a !== a) return y !== y ? 0 : -1;
+				if (y !== y) return 1;
+				return a < y ? -1 : a > y ? 1 : 0;
+			}
+			case "bigint":
+			case "string":
+				return a < (b as typeof a) ? -1 : a > (b as typeof a) ? 1 : 0;
+			case "boolean":
+				return Number(a) - Number(b);
+			case "object":
+			case "function":
+				if (a === null) return 0;
+				return idOf(a) - idOf(b as object);
+			default:
+				return 0;
+		}
+	}
+
+	function compareSlots(a: number, b: number): number {
+		return compareValues(valueStack[sortBase + a], valueStack[sortBase + b]);
+	}
+
+	function clearSlots(base: number): void {
+		for (let i = base; i < top; i++) valueStack[i] = undefined;
+		top = base;
+	}
+
+	function sameObject(node: object, keys: string[], base: number): boolean {
+		const record = node as Record<string, unknown>;
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
+			const value = valueStack[base + i];
+			if (!sameValueZero(record[key], value)) return false;
+			if ((value === undefined || typeof value === "function") && !HAS_OWN.call(record, key)) return false;
+		}
+		return true;
+	}
+
+	function hashOfObject(value: Record<string, unknown>): number {
+		const keys = sortedKeys(value);
+		const length = keys.length;
+		const base = top;
+		let hash = mix(SEED_OBJECT, length);
+		for (let i = 0; i < length; i++) {
+			const key = keys[i];
+			hash = mix(hash, hashString(key));
+			hash = mix(hash, hashOf(value[key]));
+			valueStack[top++] = out;
+		}
+
+		for (let entry = table.get(hash); entry !== undefined; entry = entry.next) {
+			const node = entry.deref();
+			if (node !== undefined && entry.size === length && !IS_ARRAY(node) && sameObject(node, keys, base)) {
+				clearSlots(base);
+				out = node;
+				return entry.id;
+			}
+		}
+
+		const copy: Record<string, unknown> = {};
+		for (let i = 0; i < length; i++) {
+			const key = keys[i];
+			if (key === "__proto__") {
+				Object.defineProperty(copy, key, { value: valueStack[base + i], enumerable: true, writable: true, configurable: true });
+			} else {
+				copy[key] = valueStack[base + i];
+			}
+		}
+		const entry = store(freeze ? Object.freeze(copy) : copy, hash, length, base);
+		clearSlots(base);
+		return entry.id;
+	}
+
+	function sameItems(node: unknown[], base: number, order: number[] | undefined, stored: number[] | undefined): boolean {
+		if (order === undefined) {
+			for (let i = 0; i < node.length; i++) {
+				if (!sameValueZero(node[i], valueStack[base + i])) return false;
+			}
+			return true;
+		}
+		if (stored === undefined) return false;
+		for (let i = 0; i < node.length; i++) {
+			if (!sameValueZero(node[stored[i]], valueStack[base + order[i]])) return false;
+		}
+		return true;
+	}
+
+	function hashOfArray(value: unknown[]): number {
+		const length = value.length;
+		const base = top;
+		let hash = mix(SEED_ARRAY, length);
+		let order: number[] | undefined;
+		if (sortArrays && length > 1) {
+			order = new Array(length);
+			for (let i = 0; i < length; i++) {
+				hashStack[i + base] = hashOf(value[i]);
+				valueStack[top++] = out;
+				order[i] = i;
+			}
+			sortBase = base;
+			order.sort(compareSlots);
+			for (let i = 0; i < length; i++) hash = mix(hash, hashStack[base + order[i]]);
+		} else {
+			for (let i = 0; i < length; i++) {
+				hash = mix(hash, hashOf(value[i]));
+				valueStack[top++] = out;
+			}
+		}
+
+		for (let entry = table.get(hash); entry !== undefined; entry = entry.next) {
+			const node = entry.deref();
+			if (node !== undefined && IS_ARRAY(node) && node.length === length && sameItems(node, base, order, entry.order)) {
+				clearSlots(base);
+				out = node;
+				return entry.id;
+			}
+		}
+
+		const copy = new Array(length);
+		for (let i = 0; i < length; i++) copy[i] = valueStack[base + i];
+		const entry = store(freeze ? Object.freeze(copy) : copy, hash, length, base);
+		entry.order = order;
+		clearSlots(base);
+		return entry.id;
+	}
+
+	function hashOf(value: unknown): number {
+		switch (typeof value) {
+			case "string":
+				out = value;
+				return hashString(value);
+			case "number":
+				out = value;
+				return hashNumber(value);
+			case "boolean":
+				out = value;
+				return value ? HASH_TRUE : HASH_FALSE;
+			case "undefined":
+				out = value;
+				return HASH_UNDEFINED;
+			case "bigint":
+				out = value;
+				return Number(BigInt.asIntN(32, value)) ^ HASH_NAN;
+			case "function":
+				return hashOfLeaf(value);
+			case "object": {
+				if (value === null) {
+					out = value;
+					return HASH_NULL;
+				}
+				const known = nodeEntries.get(value);
+				if (known !== undefined) {
+					out = value;
+					return known.id;
+				}
+				if (IS_ARRAY(value)) return hashOfArray(value);
+				if (isRecord(value)) return hashOfObject(value as Record<string, unknown>);
+				return hashOfLeaf(value);
+			}
+			default:
+				throw new TypeError("haesh cannot hash symbol");
+		}
+	}
 
 	function resetWalk(): void {
 		out = undefined;
-		createdEdges.length = 0;
-		createdStrings.length = 0;
-		createdOrdinals.length = 0;
+		addedEntries.length = 0;
 		createdKeys.length = 0;
-		replacedRefs.length = 0;
-		storedLeaves.length = 0;
+		replacedKeyEntries.length = 0;
+		replacedKeyRefs.length = 0;
 		walkKeys.clear();
 	}
 
 	function rollBackWalk(): void {
-		for (let i = storedLeaves.length - 1; i >= 0; i--) {
-			const stored = storedLeaves[i];
-			if (stored.previous) stored.leaf.set(LEAF, stored.previous);
-			else stored.leaf.delete(LEAF);
-			state.sum_node_Map.delete(stored.entry.token);
-			state.node_token_Map.delete(stored.node);
-			registry.unregister(stored.entry);
-			for (const value of stored.strings) releaseString(strings, value);
-			for (const entry of stored.keys) releaseKey(state.leaf_key_Map, entry);
+		clearSlots(0);
+		for (let i = addedEntries.length - 1; i >= 0; i--) {
+			const entry = addedEntries[i];
+			if (entry.next === undefined) table.delete(entry.hash);
+			else table.set(entry.hash, entry.next);
+			const node = entry.deref();
+			if (node !== undefined) nodeEntries.delete(node);
+			releaseKeys(entry);
+			entry.epoch = -1;
 		}
-		for (const [entry, ref] of replacedRefs) entry.ref = ref;
+		for (let i = 0; i < replacedKeyEntries.length; i++) replacedKeyEntries[i].ref = replacedKeyRefs[i];
 		for (const entry of createdKeys) {
 			if (entry.count === 0 && state.leaf_key_Map.get(entry.key) === entry) state.leaf_key_Map.delete(entry.key);
-		}
-		for (let i = createdEdges.length - 1; i >= 0; i--) {
-			const [map, edge] = createdEdges[i];
-			if ((map.get(edge) as Trie).size === 0) map.delete(edge);
-		}
-		for (const value of createdStrings) {
-			if (!strings.counts.has(value)) state.string_id_Map.delete(value);
-		}
-		for (const edge of createdOrdinals) ordinal_Map.delete(edge);
-	}
-
-	function step(map: Trie, edge: unknown): Trie {
-		let next = map.get(edge) as Trie | undefined;
-		if (next === undefined) {
-			next = new Map();
-			map.set(edge, next);
-			createdEdges.push([map, edge]);
-		}
-		return next;
-	}
-
-	function storeLeaf(leaf: Trie, copy: object, maps: Trie[], edges: unknown[]): string {
-		const node = freeze ? Object.freeze(copy) : copy;
-		const token = "#" + nextNodeId++;
-		const entry: LeafEntry = { token, ref: new WeakRef(node) };
-		const previous = leaf.get(LEAF) as LeafEntry | undefined;
-		leaf.set(LEAF, entry);
-		state.sum_node_Map.set(token, entry);
-		state.node_token_Map.set(node, token);
-		const held = holdStrings(copy);
-		const heldKeys = holdKeys(copy);
-		registry.register(
-			node,
-			{ token, maps, edges, sums: state.sum_node_Map, strings, held, keys: state.leaf_key_Map, heldKeys },
-			entry
-		);
-		storedLeaves.push({ leaf, entry, previous, node, strings: held, keys: heldKeys });
-		out = node;
-		return token;
-	}
-
-	// Store-path only: re-walk from the root recording the map chain for GC
-	// pruning. Children in `copy` are already canonical, so recomputing their
-	// edges hits the fast paths.
-	function capturePath(root: Trie, walkEdges: unknown[]): { maps: Trie[]; edges: unknown[] } {
-		const maps: Trie[] = [root];
-		let map = root;
-		for (let i = 0; i < walkEdges.length; i++) {
-			map = map.get(walkEdges[i]) as Trie;
-			maps.push(map);
-		}
-		return { maps, edges: walkEdges };
-	}
-
-	function sortedKeys(value: object): string[] {
-		const keys = Object.keys(value);
-		for (let i = 1; i < keys.length; i++) {
-			if (keys[i - 1] > keys[i]) {
-				keys.sort();
-				break;
-			}
-		}
-		return keys;
-	}
-
-	function ordinalOf(edge: unknown): number {
-		let ord = ordinal_Map.get(edge);
-		if (ord === undefined) {
-			ord = nextOrdinal++;
-			ordinal_Map.set(edge, ord);
-			createdOrdinals.push(edge);
-		}
-		return ord;
-	}
-
-	function edgeOfObject(value: Record<string, unknown>): string {
-		const keys = sortedKeys(value);
-		const length = keys.length;
-
-		const copy: Record<string, unknown> = {};
-		let map = state.object_trie;
-		for (let i = 0; i < length; i++) {
-			const key = keys[i];
-			map = step(map, key); // key level: raw property name
-			const edge = edgeOf(value[key]);
-			if (key === "__proto__") {
-				Object.defineProperty(copy, key, { value: out, enumerable: true, writable: true, configurable: true });
-			} else {
-				copy[key] = out;
-			}
-			map = step(map, edge); // value level
-		}
-
-		const entry = map.get(LEAF) as LeafEntry | undefined;
-		if (entry) {
-			const node = entry.ref.deref();
-			if (node) {
-				out = node;
-				return entry.token;
-			}
-		}
-		// miss: recompute edges from the canonical copy for the pruning path
-		const walkEdges = new Array(length * 2);
-		for (let i = 0; i < length; i++) {
-			const key = keys[i];
-			walkEdges[i * 2] = key;
-			walkEdges[i * 2 + 1] = edgeOf(copy[key]);
-		}
-		const { maps, edges } = capturePath(state.object_trie, walkEdges);
-		return storeLeaf(map, copy, maps, edges);
-	}
-
-	function edgeOfArray(value: unknown[]): string {
-		const length = value.length;
-		const copy = new Array(length);
-
-		let map = state.array_trie;
-		let sortedEdges: unknown[] | null = null;
-		if (sortArrays && length > 1) {
-			const edges = new Array(length);
-			for (let i = 0; i < length; i++) {
-				edges[i] = edgeOf(value[i]);
-				copy[i] = out;
-			}
-			edges.sort((a, b) => ordinalOf(a) - ordinalOf(b));
-			for (let i = 0; i < length; i++) map = step(map, edges[i]);
-			sortedEdges = edges;
-		} else {
-			for (let i = 0; i < length; i++) {
-				map = step(map, edgeOf(value[i]));
-				copy[i] = out;
-			}
-		}
-
-		const entry = map.get(LEAF) as LeafEntry | undefined;
-		if (entry) {
-			const node = entry.ref.deref();
-			if (node) {
-				out = node;
-				return entry.token;
-			}
-		}
-		// miss: recompute edges from the canonical copy for the pruning path
-		let walkEdges: unknown[];
-		if (sortedEdges) {
-			walkEdges = sortedEdges;
-		} else {
-			walkEdges = new Array(length);
-			for (let i = 0; i < length; i++) walkEdges[i] = edgeOf(copy[i]);
-		}
-		const { maps, edges } = capturePath(state.array_trie, walkEdges);
-		return storeLeaf(map, copy, maps, edges);
-	}
-
-	// Returns the edge key for this value and writes its canonical form to `out`.
-	function edgeOf(value: unknown): unknown {
-		switch (typeof value) {
-			case "string":
-				out = value;
-				return stringToken(value);
-			case "function":
-				return edgeOfLeaf(value as Function);
-			case "object": {
-				if (value === null) {
-					out = value;
-					return value;
-				}
-				const known = state.node_token_Map.get(value as object);
-				if (known !== undefined) {
-					out = value;
-					return known;
-				}
-				if (IS_ARRAY(value)) return edgeOfArray(value as unknown[]);
-				if (isRecord(value as object)) return edgeOfObject(value as Record<string, unknown>);
-				return edgeOfLeaf(value as object);
-			}
-			case "symbol":
-				throw new TypeError("haesh cannot hash symbol");
-			default:
-				// number, bigint, boolean, undefined: raw, type-distinct Map keys
-				out = value;
-				return value;
 		}
 	}
 
@@ -497,7 +515,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		let node: object;
 		walking = true;
 		try {
-			edgeOf(value);
+			hashOf(value);
 			node = out as object;
 		} catch (error) {
 			walking = false;
@@ -507,32 +525,20 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		}
 		walking = false;
 		out = undefined;
-		if (
-			createdEdges.length !== 0 ||
-			storedLeaves.length !== 0 ||
-			createdStrings.length !== 0 ||
-			createdOrdinals.length !== 0 ||
-			walkKeys.size !== 0
-		) {
-			resetWalk();
-		}
+		if (addedEntries.length !== 0 || walkKeys.size !== 0) resetWalk();
 		if (node !== value) state.input_node_Map.set(value, node);
 		return node as ReadonlyDeep<T>;
 	}
 
 	function destroy(): void {
-		state.string_id_Map = new Map();
-		strings = { ids: state.string_id_Map, counts: new Map() };
+		epoch++;
+		table = new Map();
+		nodeEntries = new WeakMap();
+		identityIds = new WeakMap();
+		state.node_table = table;
+		state.node_entry_Map = nodeEntries;
 		state.leaf_key_Map = new Map();
-		identity_token_Map = new WeakMap();
-		state.object_trie = new Map();
-		state.array_trie = new Map();
-		state.sum_node_Map = new Map();
-		state.node_token_Map = new WeakMap();
 		state.input_node_Map = new WeakMap();
-		ordinal_Map.clear();
-		nextNodeId = 0;
-		nextIdentityId = 0;
 	}
 
 	return [haesh, destroy] as const;

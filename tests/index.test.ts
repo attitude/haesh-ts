@@ -121,7 +121,7 @@ test("GC reclaims unreferenced canonical values", async () => {
 	const [æ] = createHaesh({ ref: (s) => (state = s) });
 
 	for (let i = 0; i < 5000; i++) æ({ i, tag: "x" + (i % 3) });
-	const peak = state!.sum_node_Map.size;
+	const peak = state!.node_table.size;
 	expect(peak).toBeGreaterThan(1000);
 
 	if (typeof Bun !== "undefined") Bun.gc(true);
@@ -130,17 +130,16 @@ test("GC reclaims unreferenced canonical values", async () => {
 	await new Promise((r) => setTimeout(r, 50));
 
 	// Nothing holds the canonical values, so the map must shrink well below peak.
-	expect(state!.sum_node_Map.size).toBeLessThan(peak);
+	expect(state!.node_table.size).toBeLessThan(peak);
 });
 
 test("destroy clears state", () => {
 	let state: State | undefined;
 	const [æ, destroy] = createHaesh({ ref: (s) => (state = s) });
 	æ({ a: 1 });
-	expect(state!.sum_node_Map.size).toBeGreaterThan(0);
+	expect(state!.node_table.size).toBeGreaterThan(0);
 	destroy();
-	expect(state!.sum_node_Map.size).toBe(0);
-	expect(state!.string_id_Map.size).toBe(0);
+	expect(state!.node_table.size).toBe(0);
 });
 
 test("leaf keys a Date by valueOf and keeps the first instance", () => {
@@ -190,9 +189,7 @@ test("a throwing leaf propagates and leaves no state behind", () => {
 		ref: (s) => (state = s),
 	});
 	expect(() => æ({ a: { b: "x" }, c: new Date(0) })).toThrow(refused);
-	expect(state!.sum_node_Map.size).toBe(0);
-	expect(state!.string_id_Map.size).toBe(0);
-	expect(state!.object_trie.size).toBe(0);
+	expect(state!.node_table.size).toBe(0);
 	// @ts-expect-error
 	expect(() => æ(new Date(0))).toThrow(TypeError);
 });
@@ -213,10 +210,8 @@ test("æ throws when a leaf hook or a getter calls it during a walk", () => {
 		},
 	};
 	expect(() => æ(input)).toThrow(TypeError);
-	expect(state!.sum_node_Map.size).toBe(0);
-	expect(state!.string_id_Map.size).toBe(0);
+	expect(state!.node_table.size).toBe(0);
 	expect(state!.leaf_key_Map.size).toBe(0);
-	expect(state!.object_trie.size).toBe(0);
 	expect(æ({ inner: 1 })).toEqual({ inner: 1 });
 });
 

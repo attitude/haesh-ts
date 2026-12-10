@@ -141,7 +141,7 @@ import fc from "fast-check";
 import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
 import type { Observation, Verdict } from "@tanstack/oracles";
 import { createHaesh } from "../src/index.ts";
-import type { ArrayValue, CreateOptions, LeafKey, ObjectValue, State } from "../src/index.ts";
+import type { ArrayValue, CreateOptions, LeafKey, ObjectValue, State, TableEntry } from "../src/index.ts";
 
 const ORACLE_RUNS = oracleRuns(15);
 
@@ -621,19 +621,13 @@ function frozennessOf(value: unknown): Frozenness {
 
 /** Entry counts of the internal state that `ref` exposes, read after every result was dropped and collected. */
 interface StateObservation {
-	sum_node_Map: number;
-	object_trie: number;
-	array_trie: number;
-	string_id_Map: number;
+	node_table: number;
 	leaf_key_Map: number;
 }
 
 function sizesOf(state: State): StateObservation {
 	return {
-		sum_node_Map: state.sum_node_Map.size,
-		object_trie: state.object_trie.size,
-		array_trie: state.array_trie.size,
-		string_id_Map: state.string_id_Map.size,
+		node_table: state.node_table.size,
 		leaf_key_Map: state.leaf_key_Map.size,
 	};
 }
@@ -1780,7 +1774,7 @@ function checkStateEmpty(plan: Plan | HookPlan, trace: ReadonlyArray<Observation
 			"state",
 			`after every result was dropped and collected, the state still holds entries in ${left.map(([name]) => name).join(", ")}`,
 			L10,
-			{ actual: sizes, expected: { sum_node_Map: 0, object_trie: 0, array_trie: 0, string_id_Map: 0, leaf_key_Map: 0 } },
+			{ actual: sizes, expected: { node_table: 0, leaf_key_Map: 0 } },
 		);
 	}
 	return pass;
@@ -1793,23 +1787,23 @@ oracleProperty({
 	id: "haesh-ref-state-empties",
 	law: {
 		statement:
-			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, string_id_Map, and leaf_key_Map are empty.",
+			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: node_table and leaf_key_Map are empty.",
 		authority:
 			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:43-44 (ref) and README.md:78 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
-			"The WeakMaps node_token_Map and input_node_Map cannot be counted. State outside `ref` (the sortArrays ordinals, the last returned value) is seen only through what it keeps in the counted maps. gc is forced with gc() and short timeouts.",
+			"The WeakMaps node_entry_Map and input_node_Map cannot be counted. State outside `ref` (the sortArrays ordinals, the last returned value) is seen only through what it keeps in the counted maps. gc is forced with gc() and short timeouts.",
 	},
 	histories,
 	check: checkStateEmpty,
 	calibrations: [
 		{
-			name: "a pruned leaf stays in sum_node_Map",
+			name: "a collected node stays in node_table",
 			law: L10,
 			history: { constructed: CLEAN },
 			corrupt: (trace) =>
 				trace.map((observation) =>
 					observation.checkpoint === "state"
-						? { checkpoint: "state", value: { ...(observation.value as StateObservation), sum_node_Map: 1 } }
+						? { checkpoint: "state", value: { ...(observation.value as StateObservation), node_table: 1 } }
 						: observation,
 				),
 		},
@@ -2865,20 +2859,18 @@ function edgeName(edge: unknown): string {
 	return `${typeof edge}:${String(edge)}`;
 }
 
-function trieOf(map: Map<unknown, unknown>): unknown {
-	return [...map].map(([edge, next]) => [
-		edgeName(edge),
-		next instanceof Map ? trieOf(next) : (next as { token: string }).token,
-	]);
+function tableOf(table: State["node_table"]): unknown {
+	const ids: number[] = [];
+	for (const head of table.values()) {
+		for (let entry: TableEntry | undefined = head; entry !== undefined; entry = entry.next) ids.push(entry.id);
+	}
+	return ids.sort((a, b) => a - b);
 }
 
 function fingerprintOf(state: State): string {
 	return JSON.stringify({
-		sums: [...state.sum_node_Map.keys()],
-		strings: [...state.string_id_Map],
 		keys: [...state.leaf_key_Map].map(([hookKey, entry]) => [edgeName(hookKey), entry.token, entry.count]),
-		objects: trieOf(state.object_trie),
-		arrays: trieOf(state.array_trie),
+		table: tableOf(state.node_table),
 	});
 }
 
@@ -3420,7 +3412,7 @@ oracleProperty({
 	id: "haesh-ref-state-empties-leaf-hook",
 	law: {
 		statement:
-			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: sum_node_Map, object_trie, array_trie, string_id_Map, and leaf_key_Map are empty.",
+			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: node_table and leaf_key_Map are empty.",
 		authority:
 			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:41-44 and 48-68 (leaf and ref options) and README.md:78 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
