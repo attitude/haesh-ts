@@ -42,7 +42,7 @@ export default function haesh(options: HaeshPluginOptions = {}): Plugin {
 			// that plugin — we can't reach into it.
 			const esbuild = {
 				jsx: "automatic" as const,
-				jsxImportSource: "vite-plugin-haesh/memo",
+				jsxImportSource: "haesh-react/memo",
 			};
 			if (!needsReactShim) return { esbuild };
 			return {
@@ -54,7 +54,7 @@ export default function haesh(options: HaeshPluginOptions = {}): Plugin {
 							// are untouched. @vitejs/plugin-react users still need to
 							// pass jsxImportSource to that plugin themselves.
 							find: /^react$/,
-							replacement: "vite-plugin-haesh/react",
+							replacement: "haesh-react/react",
 							customResolver(this: any, source: string, importer: string | undefined) {
 								// The shim itself imports `react` — resolve the real
 								// react for it, or we'd alias into a cycle.

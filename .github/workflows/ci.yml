@@ -24,3 +24,4 @@ jobs:
       - run: bun run lint
       - run: bun test ./tests/
       - run: bun run test:oracle
+      - run: bun run test:packages

@@ -9,6 +9,8 @@ Babel plugin for [haesh](../README.md) auto-memoization: wraps top-level JSX com
 | `canonicalizeHookDeps` | `false` | wrap non-primitive hook dep array elements in `__haeshCanon(...)` |
 | `runtimeModule` | `"haesh-react/runtime"` | import source for the injected helpers |
 
+Install `haesh-react` in your app too. It is a peer dependency: the plugin adds `haesh-react/runtime` imports to your source files.
+
 ```js
 // babel.config.js
 module.exports = {

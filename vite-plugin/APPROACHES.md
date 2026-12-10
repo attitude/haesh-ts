@@ -9,11 +9,11 @@ Every approach below is implemented and independently toggleable; presets bundle
 | A | memo-inject | Babel: wrap top-level function components in `React.memo(C, __haeshPropsEqual)` | `memo: true` |
 | B | canon-literals | Babel: wrap object/array literals in JSX props with `__haeshCanon` | `canonicalizeJsxProps: true` |
 | C | canon-hook-deps | Babel: wrap non-primitive elements of hook dependency arrays with `__haeshCanon` | `canonicalizeHookDeps: true` |
-| D | jsx-canon | custom JSX runtime: canonicalize every props value at element creation | `jsxImportSource: "vite-plugin-haesh"` |
-| E | jsx-auto-memo | D + wrap every function-component type in cached `__haeshMemo` at `jsx()` time | `jsxImportSource: "vite-plugin-haesh/memo"` |
-| C′ | runtime-deps | `resolve.alias` shim for `react` that wraps the six deps-taking hooks, canonicalizing dep elements — C without Babel | alias `react` → `"vite-plugin-haesh/react"` |
+| D | jsx-canon | custom JSX runtime: canonicalize every props value at element creation | `jsxImportSource: "haesh-react"` |
+| E | jsx-auto-memo | D + wrap every function-component type in cached `__haeshMemo` at `jsx()` time | `jsxImportSource: "haesh-react/memo"` |
+| C′ | runtime-deps | `resolve.alias` shim for `react` that wraps the six deps-taking hooks, canonicalizing dep elements — C without Babel | alias `react` → `"haesh-react/react"` |
 | F | directives | `"use no haesh"` file- and component-level escape hatch for the Babel transforms | always on |
-| H | state-canon | `useHaeshState`: canonical state values, structurally-equal `set` bails out | `import { useHaeshState } from "vite-plugin-haesh/hooks"` |
+| H | state-canon | `useHaeshState`: canonical state values, structurally-equal `set` bails out | `import { useHaeshState } from "haesh-react/hooks"` |
 
 Presets: `inject` = A+B+C (all build-time), `runtime` = E (config-only), `hybrid` = E+C (the synthesis), `runtime-hybrid` = E+C′ (the synthesis with zero Babel — the plugin's `config()` wires both the jsxImportSource and the alias).
 
@@ -26,7 +26,7 @@ Considered, documented, not built:
 
 ### React Native (Metro/Hermes)
 
-The approaches transfer to React Native cleanly — Metro's transformer *is* Babel, so the extraction below was the only prerequisite. Package layout: the bundler-agnostic runtime lives in **`haesh-react`** (comparator, jsx runtimes, hooks, react shim), the transforms in **`babel-plugin-haesh`**, and `vite-plugin-haesh` is thin Vite glue over both (its old subpaths re-export from `haesh-react`, so nothing breaks). On RN, the hybrid winner is two lines of `babel.config.js`: the preset's `jsxImportSource: "haesh-react/memo"` (E) plus `babel-plugin-haesh` with `canonicalizeHookDeps: true` (C). C′ is pointless on Metro — Babel is mandatory there, so the scoped transform wins outright.
+The approaches transfer to React Native cleanly — Metro's transformer *is* Babel, so the extraction below was the only prerequisite. Package layout: the bundler-agnostic runtime lives in **`haesh-react`** (comparator, jsx runtimes, hooks, react shim), the transforms in **`babel-plugin-haesh`**, and `vite-plugin-haesh` is thin Vite glue over both. The old `vite-plugin-haesh/*` subpaths are gone: import them from `haesh-react`. On RN, the hybrid winner is two lines of `babel.config.js`: the preset's `jsxImportSource: "haesh-react/memo"` (E) plus `babel-plugin-haesh` with `canonicalizeHookDeps: true` (C). C′ is pointless on Metro — Babel is mandatory there, so the scoped transform wins outright.
 
 Hermes specifics, verified at the core level:
 

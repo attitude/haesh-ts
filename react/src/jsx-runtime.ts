@@ -1,5 +1,5 @@
 // Approach D: automatic JSX runtime that canonicalizes props before delegating
-// to react's runtime. Wire via `jsxImportSource: "vite-plugin-haesh"`.
+// to react's runtime. Wire via `jsxImportSource: "haesh-react"`.
 import { Fragment, jsx as reactJsx, jsxs as reactJsxs } from "react/jsx-runtime";
 import { canonicalizeProps } from "./jsx-shared.ts";
 

@@ -24,7 +24,7 @@ describe("preset wiring", () => {
 	test("32. runtime preset: jsxImportSource config, no alias, transform no-op", () => {
 		const plugin = haesh({ preset: "runtime" });
 		const config = callConfig(plugin);
-		expect(config.esbuild.jsxImportSource).toBe("vite-plugin-haesh/memo");
+		expect(config.esbuild.jsxImportSource).toBe("haesh-react/memo");
 		expect(config.resolve).toBeUndefined();
 		expect(
 			callTransform(plugin, `export function App(){ return <div style={{a:1}}/> }`, "App.tsx")
@@ -34,11 +34,11 @@ describe("preset wiring", () => {
 	test("33. runtime-hybrid preset: jsxImportSource + react alias, transform no-op", () => {
 		const plugin = haesh({ preset: "runtime-hybrid" });
 		const config = callConfig(plugin);
-		expect(config.esbuild.jsxImportSource).toBe("vite-plugin-haesh/memo");
+		expect(config.esbuild.jsxImportSource).toBe("haesh-react/memo");
 		const alias = config.resolve.alias[0];
 		expect(alias.find.test("react")).toBe(true);
 		expect(alias.find.test("react/jsx-runtime")).toBe(false); // deep imports untouched
-		expect(alias.replacement).toBe("vite-plugin-haesh/react");
+		expect(alias.replacement).toBe("haesh-react/react");
 		expect(typeof alias.customResolver).toBe("function");
 		expect(
 			callTransform(
