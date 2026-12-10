@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHaesh, type ObjectValue, type State } from "../src";
+import { createHaesh, type ObjectValue, type State, type TableEntry } from "../src";
 
 test("records: key order does not matter, values do", () => {
 	const [æ] = createHaesh();
@@ -288,15 +288,20 @@ test("each instance hashes with its own seed", () => {
 	expect(first.filter((hash) => second.includes(hash))).toEqual([]);
 });
 
-test("a large set of distinct timestamps hashes in linear time", () => {
-	const [æ] = createHaesh();
+test("a large set of distinct timestamps keeps the hash chains short", () => {
+	let state: State | undefined;
+	const [æ] = createHaesh({ ref: (s) => (state = s) });
 	const base = Date.UTC(2026, 0, 1);
 	const inputs = Array.from({ length: 40000 }, (_, i) => ({ createdAt: new Date(base + i * 1000).toISOString() }));
-	const kept: unknown[] = [];
-	const start = performance.now();
-	for (const input of inputs) kept.push(æ(input));
-	expect(performance.now() - start).toBeLessThan(2000);
+	const kept = inputs.map((input) => æ(input));
 	expect(new Set(kept).size).toBe(40000);
+	let longest = 0;
+	for (const head of state!.node_table.values()) {
+		let length = 0;
+		for (let entry: TableEntry | undefined = head; entry !== undefined; entry = entry.next) length++;
+		longest = Math.max(longest, length);
+	}
+	expect(longest).toBeLessThanOrEqual(8);
 });
 
 test("a __proto__ key stays an own property", () => {
