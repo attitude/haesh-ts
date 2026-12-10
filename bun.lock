@@ -23,6 +23,9 @@
     "babel-plugin": {
       "name": "babel-plugin-haesh",
       "version": "0.1.0",
+      "dependencies": {
+        "haesh-transform-core": "workspace:*",
+      },
       "devDependencies": {
         "@babel/core": "^7",
         "@types/babel__core": "^7",
@@ -46,6 +49,10 @@
       "peerDependencies": {
         "react": ">=18",
       },
+    },
+    "transform-core": {
+      "name": "haesh-transform-core",
+      "version": "0.1.0",
     },
     "vite-plugin": {
       "name": "vite-plugin-haesh",
@@ -463,6 +470,8 @@
     "haesh-docs": ["haesh-docs@workspace:web"],
 
     "haesh-react": ["haesh-react@workspace:react"],
+
+    "haesh-transform-core": ["haesh-transform-core@workspace:transform-core"],
 
     "happy-dom": ["happy-dom@15.11.7", "", { "dependencies": { "entities": "^4.5.0", "webidl-conversions": "^7.0.0", "whatwg-mimetype": "^3.0.0" } }, "sha512-KyrFvnl+J9US63TEzwoiJOQzZBJY7KgBushJA8X61DMbNsH+2ONkDuLDnCnwUiPTF42tLoEmrPyoqbenVA5zrg=="],
 

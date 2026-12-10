@@ -9,6 +9,7 @@ export default [
 			'react/**',
 			'vite-plugin/**',
 			'babel-plugin/**',
+			'transform-core/**',
 			'benchmark*.ts',
 		],
 	},

@@ -1,4 +1,13 @@
 import { types as t, type NodePath, type PluginObj, type PluginPass } from "@babel/core";
+import {
+	isComponentName,
+	isDepsHookCall,
+	isFileOptedOut,
+	isFunctionOptedOut,
+	isPrimitiveLiteral,
+	type Callee,
+	type LiteralKind,
+} from "haesh-transform-core";
 
 export interface HaeshBabelOptions {
 	memo?: boolean; // default false — wrap top-level JSX components in __haeshMemo
@@ -16,25 +25,34 @@ interface HaeshState extends PluginPass {
 	haeshFileDisabled: boolean;
 }
 
-const HOOK_NAMES = new Set([
-	"useEffect",
-	"useLayoutEffect",
-	"useInsertionEffect",
-	"useMemo",
-	"useCallback",
-	"useImperativeHandle",
-]);
-
-function isUpper(name: string): boolean {
-	return /^[A-Z]/.test(name);
-}
-
 /** True if a function's block body starts with the `"use no haesh"` directive. */
 function fnHasNoHaesh(node: t.Function): boolean {
 	const body = (node as { body?: t.Node }).body;
 	if (!body || !t.isBlockStatement(body)) return false;
-	const directives = body.directives;
-	return directives.length > 0 && directives[0].value.value === "use no haesh";
+	return isFunctionOptedOut(body.directives.map((d) => d.value.value));
+}
+
+function literalKind(node: t.Node): LiteralKind | null {
+	if (t.isStringLiteral(node)) return "string";
+	if (t.isNumericLiteral(node)) return "number";
+	if (t.isBooleanLiteral(node)) return "boolean";
+	if (t.isNullLiteral(node)) return "null";
+	if (t.isBigIntLiteral(node)) return "bigint";
+	if (t.isRegExpLiteral(node)) return "regexp";
+	return null;
+}
+
+function toCallee(node: t.Node): Callee {
+	if (t.isIdentifier(node)) return { type: "identifier", name: node.name };
+	if (t.isMemberExpression(node)) {
+		return {
+			type: "member",
+			computed: node.computed,
+			objectName: t.isIdentifier(node.object) ? node.object.name : null,
+			propertyName: t.isIdentifier(node.property) ? node.property.name : null,
+		};
+	}
+	return { type: "other" };
 }
 
 /** True if any enclosing function carries the `"use no haesh"` directive. */
@@ -45,31 +63,6 @@ function enclosingNoHaesh(path: NodePath): boolean {
 		fn = fn.getFunctionParent();
 	}
 	return false;
-}
-
-function isPrimitiveLiteral(node: t.Node): boolean {
-	return (
-		t.isStringLiteral(node) ||
-		t.isNumericLiteral(node) ||
-		t.isBooleanLiteral(node) ||
-		t.isNullLiteral(node) ||
-		t.isBigIntLiteral(node)
-	);
-}
-
-/** Hook name for a bare `useX(...)` or `React.useX(...)` callee, else null. */
-function calleeHookName(callee: t.Node): string | null {
-	if (t.isIdentifier(callee)) return callee.name;
-	if (
-		t.isMemberExpression(callee) &&
-		!callee.computed &&
-		t.isIdentifier(callee.object) &&
-		callee.object.name === "React" &&
-		t.isIdentifier(callee.property)
-	) {
-		return callee.property.name;
-	}
-	return null;
 }
 
 /** True if the function's body contains (or is) a JSXElement or JSXFragment. */
@@ -114,7 +107,7 @@ function wrapFunctionDeclaration(
 	state: HaeshState
 ): void {
 	const node = declPath.node;
-	if (!node.id || !isUpper(node.id.name)) return;
+	if (!node.id || !isComponentName(node.id.name)) return;
 	if (node.async || node.generator) return;
 	if (fnHasNoHaesh(node)) return;
 	if (!hasJsx(declPath)) return;
@@ -139,7 +132,7 @@ function wrapVariableDeclaration(
 ): void {
 	for (const declaratorPath of declPath.get("declarations")) {
 		const d = declaratorPath.node;
-		if (!t.isIdentifier(d.id) || !isUpper(d.id.name)) continue;
+		if (!t.isIdentifier(d.id) || !isComponentName(d.id.name)) continue;
 		const init = d.init;
 		if (!init) continue;
 		// Only wrap direct function definitions — skip CallExpression (memo/forwardRef/HOCs).
@@ -159,7 +152,7 @@ function wrapDefaultExport(
 ): void {
 	const decl = stmt.node.declaration;
 	if (!t.isFunctionDeclaration(decl)) return;
-	if (decl.id && !isUpper(decl.id.name)) return;
+	if (decl.id && !isComponentName(decl.id.name)) return;
 	if (decl.async || decl.generator) return;
 	if (fnHasNoHaesh(decl)) return;
 	const declPath = stmt.get("declaration") as NodePath;
@@ -212,9 +205,7 @@ export default function babelPluginHaesh(
 			Program: {
 				enter(programPath, state) {
 					// File-level escape hatch.
-					if (
-						programPath.node.directives.some((d) => d.value.value === "use no haesh")
-					) {
+					if (isFileOptedOut(programPath.node.directives.map((d) => d.value.value))) {
 						state.haeshFileDisabled = true;
 						programPath.stop();
 						return;
@@ -281,8 +272,7 @@ export default function babelPluginHaesh(
 			CallExpression(callPath, state) {
 				if (!doHookDeps || state.haeshFileDisabled) return;
 				if (enclosingNoHaesh(callPath)) return;
-				const name = calleeHookName(callPath.node.callee);
-				if (!name || !HOOK_NAMES.has(name)) return;
+				if (!isDepsHookCall(toCallee(callPath.node.callee))) return;
 				const args = callPath.node.arguments;
 				if (args.length === 0) return;
 				const last = args[args.length - 1];
@@ -295,7 +285,7 @@ export default function babelPluginHaesh(
 				let changed = false;
 				for (const elPath of lastPath.get("elements")) {
 					const el = elPath.node;
-					if (!el || isPrimitiveLiteral(el)) continue;
+					if (!el || isPrimitiveLiteral(literalKind(el))) continue;
 					(elPath as NodePath<t.Expression>).replaceWith(canonCall(el as t.Expression));
 					changed = true;
 				}

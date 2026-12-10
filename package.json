@@ -59,6 +59,7 @@
 		"web",
 		"vite-plugin",
 		"react",
-		"babel-plugin"
+		"babel-plugin",
+		"transform-core"
 	]
 }
