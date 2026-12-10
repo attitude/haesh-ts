@@ -206,6 +206,24 @@ test("a throwing leaf propagates and leaves no state behind", () => {
 	expect(() => æ(new Date(0))).toThrow(TypeError);
 });
 
+test("the first child in sorted key order throws, with or without previous", () => {
+	const first = new Error("first");
+	const second = new Error("second");
+	const [æ] = createHaesh({
+		leaf: (value: Date | Function) => {
+			throw value instanceof Date ? first : second;
+		},
+	});
+	const a = new Date(0);
+	const b = () => 1;
+	const previousBoth = æ({ a: "x", b: "x" });
+	const previousB = æ({ b: "x" });
+	for (const previous of [undefined, previousBoth, previousB]) {
+		expect(() => æ({ a, b }, previous)).toThrow(first);
+		expect(() => æ({ b, a }, previous)).toThrow(first);
+	}
+});
+
 test("æ throws when a leaf hook or a getter calls it during a walk", () => {
 	let state: State | undefined;
 	const [æ] = createHaesh({

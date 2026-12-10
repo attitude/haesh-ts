@@ -157,20 +157,21 @@ function isRecord(value: object): boolean {
 	return proto === Object.prototype || proto === null;
 }
 
-function sortedOrder(keys: string[]): number[] | undefined {
+function sortedKeys(value: object): string[] {
+	const keys = Object.keys(value);
 	for (let i = 1; i < keys.length; i++) {
 		if (keys[i - 1] > keys[i]) {
-			const order = Array.from(keys, (_, index) => index);
-			if (keys.length > INSERTION_SORT_LIMIT) return order.sort((a, b) => (keys[a] < keys[b] ? -1 : 1));
+			if (keys.length > INSERTION_SORT_LIMIT) return keys.sort();
 			for (let k = i; k < keys.length; k++) {
+				const key = keys[k];
 				let j = k;
-				for (; j > 0 && keys[order[j - 1]] > keys[k]; j--) order[j] = order[j - 1];
-				order[j] = k;
+				for (; j > 0 && keys[j - 1] > key; j--) keys[j] = keys[j - 1];
+				keys[j] = key;
 			}
-			return order;
+			return keys;
 		}
 	}
-	return undefined;
+	return keys;
 }
 
 /** The `æ` function that `createHaesh` returns. */
@@ -404,16 +405,16 @@ export function createHaesh<Leaf extends object = Function>(
 	}
 
 	function hashOfObject(value: Record<string, unknown>): number {
-		const keys = Object.keys(value);
+		const keys = sortedKeys(value);
 		const length = keys.length;
 		const base = top;
-		let sum = 0;
+		let hash = mix(SEED_OBJECT ^ seed, length);
 		for (let i = 0; i < length; i++) {
 			const key = keys[i];
-			sum = (sum + mix(hashString(key, seed), hashOf(value[key]))) | 0;
+			hash = mix(hash, hashString(key, seed));
+			hash = mix(hash, hashOf(value[key]));
 			valueStack[top++] = out;
 		}
-		const hash = mix(mix(SEED_OBJECT ^ seed, length), sum);
 
 		for (let entry = table.get(hash); entry !== undefined; entry = entry.next) {
 			const node = entry.deref();
@@ -424,10 +425,8 @@ export function createHaesh<Leaf extends object = Function>(
 			}
 		}
 
-		const order = sortedOrder(keys);
 		const copy: Record<string, unknown> = {};
-		for (let j = 0; j < length; j++) {
-			const i = order === undefined ? j : order[j];
+		for (let i = 0; i < length; i++) {
 			const key = keys[i];
 			if (key === "__proto__") {
 				Object.defineProperty(copy, key, { value: valueStack[base + i], enumerable: true, writable: true, configurable: true });
@@ -576,7 +575,7 @@ export function createHaesh<Leaf extends object = Function>(
 	}
 
 	function canonObjectWith(value: Record<string, unknown>, previous: Record<string, unknown>): unknown {
-		const keys = Object.keys(value);
+		const keys = sortedKeys(value);
 		const length = keys.length;
 		const base = top;
 		let changed = false;
@@ -589,7 +588,7 @@ export function createHaesh<Leaf extends object = Function>(
 				valueStack[top++] = child;
 			} else {
 				changed = true;
-				valueStack[top++] = value[key];
+				valueStack[top++] = canonWith(value[key], undefined);
 			}
 		}
 		if (!changed && length === (nodeEntries.get(previous) as NodeEntry).size) {
