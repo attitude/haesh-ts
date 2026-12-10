@@ -140,7 +140,6 @@ test("GC reclaims unreferenced canonical values", async () => {
 	if (typeof Bun !== "undefined") Bun.gc(true);
 	await new Promise((r) => setTimeout(r, 50));
 
-	// Nothing holds the canonical values, so the map must shrink well below peak.
 	expect(state!.node_table.size).toBeLessThan(peak);
 });
 
@@ -328,15 +327,15 @@ function longestChain(state: State): number {
 	return longest;
 }
 
-function inverse(odd: number): number {
+function modularInverse(odd: number): number {
 	let x = odd;
 	for (let i = 0; i < 5; i++) x = Math.imul(x, 2 - Math.imul(odd, x));
 	return x;
 }
 
-function wordOf(target: number): number {
-	const word = Math.imul(target, inverse(0x1b873593));
-	return Math.imul((word >>> 15) | (word << 17), inverse(0xcc9e2d51));
+function unscramble(target: number): number {
+	const word = Math.imul(target, modularInverse(0x1b873593));
+	return Math.imul((word >>> 15) | (word << 17), modularInverse(0xcc9e2d51));
 }
 
 function family<T>(bits: number, first: T, second: T): T[][] {
@@ -358,7 +357,7 @@ test("crafted strings and numbers do not collide across seeds", () => {
 		family(10, "abcd", "a\u8062c\u8065").map((parts) => ({ text: parts.join("") })),
 		family(7, "abcd", "a\u8062c\u8065").map((parts) => ({ text: parts.join("") })),
 		family(10, lanes, "a\u8062cdefghi\u806bklmnop").map((parts) => ({ text: parts.join("") })),
-		family(10, [wordOf(7), wordOf(11)], [wordOf(7 ^ (1 << 18)), wordOf(11 ^ 0x80000000)]).map((parts) => parts.flat()),
+		family(10, [unscramble(7), unscramble(11)], [unscramble(7 ^ (1 << 18)), unscramble(11 ^ 0x80000000)]).map((parts) => parts.flat()),
 		Array.from({ length: 1024 }, (_, k) => ({ n: floatWithFold(k) })),
 	];
 	for (let round = 0; round < 8; round++) {
@@ -386,7 +385,7 @@ test("a number crafted against a node id does not collide in records", () => {
 	const id = state!.node_entry_Map.get(node)!.id;
 	const scrambled = Math.imul(id, 0xcc9e2d51);
 	const nodeWord = Math.imul((scrambled << 15) | (scrambled >>> 17), 0x1b873593);
-	const number = Math.imul(wordOf(nodeWord ^ (1 << 18)), inverse(0x9e3779b1)) ^ 0x40000000;
+	const number = Math.imul(unscramble(nodeWord ^ (1 << 18)), modularInverse(0x9e3779b1)) ^ 0x40000000;
 	const inputs = family(10, node as unknown, number).map((parts) =>
 		Object.fromEntries(parts.map((part, key) => [`k${key}`, part]))
 	);
@@ -416,6 +415,7 @@ test("a __proto__ key stays an own property", () => {
 	expect(æ(node)).toBe(node);
 	expect(æ(JSON.parse(text))).toBe(node);
 });
+
 function sizes(state: State) {
 	return { nodes: state.node_table.size, keys: state.leaf_key_Map.size };
 }
@@ -594,38 +594,38 @@ test("previous: a getter that mutates previous does not change the result", () =
 });
 
 test("previous: sortArrays results do not depend on the hint", () => {
-	const [s] = createHaesh({ sortArrays: true, freeze: true });
-	const zeros = s([0, -0]);
-	expect(s([-0, 0], zeros)).toBe(zeros);
-	expect(s([-0, 0])).toBe(zeros);
-	const three = s([-0, 0, 1]);
-	expect(s([0, -0, 1], three)).toBe(three);
-	const set = s([1, 2, 3]);
-	expect(s([3, 1, 2], set)).toBe(set);
-	expect(s([4, 2, 1], set)).toBe(s([1, 2, 4]));
-	expect(s([1, 2, 3, 4], set)).toBe(s([4, 3, 2, 1]));
-	const nested = s({ x: [[1, 2], [3, NaN]] });
-	expect(s({ x: [[NaN, 3], [2, 1]] }, nested)).toBe(nested);
-	const records = s([{ a: [2, 1] }, { b: 1 }]);
-	expect(s([{ b: 1 }, { a: [1, 2] }], records)).toBe(records);
-	expect(s([1, 1, 2], s([1, 2, 2]))).toBe(s([2, 1, 1]));
-	expect(s([1, 1, 2])).not.toBe(s([1, 2, 2]));
-	expect(s([1, 2], s({ 0: 1, 1: 2 }))).toBe(s([2, 1]));
-	expect(s({ 0: 1, 1: 2 }, s([1, 2])) as unknown).not.toBe(s([1, 2]));
+	const [æ] = createHaesh({ sortArrays: true, freeze: true });
+	const zeros = æ([0, -0]);
+	expect(æ([-0, 0], zeros)).toBe(zeros);
+	expect(æ([-0, 0])).toBe(zeros);
+	const three = æ([-0, 0, 1]);
+	expect(æ([0, -0, 1], three)).toBe(three);
+	const set = æ([1, 2, 3]);
+	expect(æ([3, 1, 2], set)).toBe(set);
+	expect(æ([4, 2, 1], set)).toBe(æ([1, 2, 4]));
+	expect(æ([1, 2, 3, 4], set)).toBe(æ([4, 3, 2, 1]));
+	const nested = æ({ x: [[1, 2], [3, NaN]] });
+	expect(æ({ x: [[NaN, 3], [2, 1]] }, nested)).toBe(nested);
+	const records = æ([{ a: [2, 1] }, { b: 1 }]);
+	expect(æ([{ b: 1 }, { a: [1, 2] }], records)).toBe(records);
+	expect(æ([1, 1, 2], æ([1, 2, 2]))).toBe(æ([2, 1, 1]));
+	expect(æ([1, 1, 2])).not.toBe(æ([1, 2, 2]));
+	expect(æ([1, 2], æ({ 0: 1, 1: 2 }))).toBe(æ([2, 1]));
+	expect(æ({ 0: 1, 1: 2 }, æ([1, 2])) as unknown).not.toBe(æ([1, 2]));
 
 	const pool: unknown[] = [0, -0, NaN, 1, "1", 1n, null, undefined, true, [1, 0], { k: [-0, 0] }];
-	let state = 7;
+	let random = 7;
 	const shuffled = (items: unknown[]) =>
 		items
 			.map((item) => {
-				state = (Math.imul(state, 1103515245) + 12345) | 0;
-				return [state, item] as const;
+				random = (Math.imul(random, 1103515245) + 12345) | 0;
+				return [random, item] as const;
 			})
 			.sort((a, b) => a[0] - b[0])
 			.map(([, item]) => item);
 	for (let round = 0; round < 300; round++) {
 		const items = shuffled(pool).slice(0, 1 + (round % pool.length));
-		const hint = s(shuffled(items) as ObjectValue[]);
-		expect(s(shuffled(items) as ObjectValue[], hint)).toBe(s(items.slice() as ObjectValue[]));
+		const hint = æ(shuffled(items) as ObjectValue[]);
+		expect(æ(shuffled(items) as ObjectValue[], hint)).toBe(æ(items.slice() as ObjectValue[]));
 	}
 });

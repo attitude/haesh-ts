@@ -11,6 +11,7 @@ const HASH_FALSE = 0x3c6ef372;
 const HASH_UNDEFINED = 0x510e527f;
 const HASH_NULL = 0x1f83d9ab;
 const HASH_NAN = 0x7fc00000;
+const BIGINT_TAG = 0x7fc00000;
 const INSERTION_SORT_LIMIT = 16;
 
 const FLOAT = new Float64Array(1);
@@ -94,22 +95,22 @@ function hashString(value: string, seed: number): number {
 	let hash = seed ^ length;
 	let i = 1;
 	if (length >= 32) {
-		let b = hash ^ 0x5bd1e995;
-		let c = hash ^ 0x27d4eb2f;
-		let d = hash ^ 0x165667b1;
+		let lane2 = hash ^ 0x5bd1e995;
+		let lane3 = hash ^ 0x27d4eb2f;
+		let lane4 = hash ^ 0x165667b1;
 		for (; i + 6 < length; i += 8) {
 			hash = Math.imul(hash ^ (value.charCodeAt(i - 1) | (value.charCodeAt(i) << 16)), 0x9e3779b1);
-			b = Math.imul(b ^ (value.charCodeAt(i + 1) | (value.charCodeAt(i + 2) << 16)), 0x9e3779b1);
-			c = Math.imul(c ^ (value.charCodeAt(i + 3) | (value.charCodeAt(i + 4) << 16)), 0x9e3779b1);
-			d = Math.imul(d ^ (value.charCodeAt(i + 5) | (value.charCodeAt(i + 6) << 16)), 0x9e3779b1);
+			lane2 = Math.imul(lane2 ^ (value.charCodeAt(i + 1) | (value.charCodeAt(i + 2) << 16)), 0x9e3779b1);
+			lane3 = Math.imul(lane3 ^ (value.charCodeAt(i + 3) | (value.charCodeAt(i + 4) << 16)), 0x9e3779b1);
+			lane4 = Math.imul(lane4 ^ (value.charCodeAt(i + 5) | (value.charCodeAt(i + 6) << 16)), 0x9e3779b1);
 			hash = Math.imul(hash ^ (hash >>> 15), 0x85ebca6b);
-			b = Math.imul(b ^ (b >>> 15), 0x85ebca6b);
-			c = Math.imul(c ^ (c >>> 15), 0x85ebca6b);
-			d = Math.imul(d ^ (d >>> 15), 0x85ebca6b);
+			lane2 = Math.imul(lane2 ^ (lane2 >>> 15), 0x85ebca6b);
+			lane3 = Math.imul(lane3 ^ (lane3 >>> 15), 0x85ebca6b);
+			lane4 = Math.imul(lane4 ^ (lane4 >>> 15), 0x85ebca6b);
 		}
-		hash = Math.imul(hash ^ ((b << 8) | (b >>> 24)), 0x9e3779b1);
-		hash = Math.imul(hash ^ ((c << 16) | (c >>> 16)), 0x9e3779b1);
-		hash = Math.imul(hash ^ ((d << 24) | (d >>> 8)), 0x9e3779b1);
+		hash = Math.imul(hash ^ ((lane2 << 8) | (lane2 >>> 24)), 0x9e3779b1);
+		hash = Math.imul(hash ^ ((lane3 << 16) | (lane3 >>> 16)), 0x9e3779b1);
+		hash = Math.imul(hash ^ ((lane4 << 24) | (lane4 >>> 8)), 0x9e3779b1);
 	}
 	for (; i < length; i += 2) {
 		hash = Math.imul(hash ^ (value.charCodeAt(i - 1) | (value.charCodeAt(i) << 16)), 0x9e3779b1);
@@ -224,7 +225,7 @@ export function createHaesh<Leaf extends object = Function>(
 
 	let epoch = 0;
 	let nextId = 0;
-	let out: unknown;
+	let canonical: unknown;
 	let identityIds = new WeakMap<object, number>();
 	const walkKeys = new Map<object, KeyEntry>();
 	const createdKeys: KeyEntry[] = [];
@@ -233,7 +234,7 @@ export function createHaesh<Leaf extends object = Function>(
 	const addedEntries: NodeEntry[] = [];
 	const valueStack: unknown[] = [];
 	const hashStack: number[] = [];
-	let top = 0;
+	let stackTop = 0;
 	let sortBase = 0;
 	let walking = false;
 
@@ -247,16 +248,13 @@ export function createHaesh<Leaf extends object = Function>(
 
 	function settle(entry: NodeEntry): void {
 		if (entry.epoch !== epoch) return;
-		if (registerAlive(entry)) return;
+		const node = entry.deref();
+		if (node !== undefined) {
+			registry.register(node, entry);
+			return;
+		}
 		releaseKeys(entry);
 		unlink(entry);
-	}
-
-	function registerAlive(entry: NodeEntry): boolean {
-		const node = entry.deref();
-		if (node === undefined) return false;
-		registry.register(node, entry);
-		return true;
 	}
 
 	function releaseKeys(entry: NodeEntry): void {
@@ -303,7 +301,7 @@ export function createHaesh<Leaf extends object = Function>(
 		table.set(hash, entry);
 		nodeEntries.set(node, entry);
 		if (walkKeys.size !== 0) holdKeys(entry, base, length);
-		out = node;
+		canonical = node;
 		return entry;
 	}
 
@@ -324,7 +322,7 @@ export function createHaesh<Leaf extends object = Function>(
 	function hashOfLeaf(value: object): number {
 		const identity = identityIds.get(value);
 		if (identity !== undefined) {
-			out = value;
+			canonical = value;
 			return identity;
 		}
 		let entry = walkKeys.get(value);
@@ -333,7 +331,7 @@ export function createHaesh<Leaf extends object = Function>(
 			if (key === value) {
 				const id = nextId++;
 				identityIds.set(value, id);
-				out = value;
+				canonical = value;
 				return id;
 			}
 			switch (typeof key) {
@@ -352,7 +350,7 @@ export function createHaesh<Leaf extends object = Function>(
 		}
 		const first = entry.ref.deref() as object;
 		walkKeys.set(first, entry);
-		out = first;
+		canonical = first;
 		return entry.token;
 	}
 
@@ -365,10 +363,10 @@ export function createHaesh<Leaf extends object = Function>(
 		if (kind !== 0) return kind;
 		switch (typeof a) {
 			case "number": {
-				const y = b as number;
-				if (a !== a) return y !== y ? 0 : -1;
-				if (y !== y) return 1;
-				return a < y ? -1 : a > y ? 1 : 0;
+				const other = b as number;
+				if (a !== a) return other !== other ? 0 : -1;
+				if (other !== other) return 1;
+				return a < other ? -1 : a > other ? 1 : 0;
 			}
 			case "bigint":
 			case "string":
@@ -389,8 +387,8 @@ export function createHaesh<Leaf extends object = Function>(
 	}
 
 	function clearSlots(base: number): void {
-		for (let i = base; i < top; i++) valueStack[i] = undefined;
-		top = base;
+		for (let i = base; i < stackTop; i++) valueStack[i] = undefined;
+		stackTop = base;
 	}
 
 	function sameObject(node: object, keys: string[], base: number): boolean {
@@ -407,20 +405,20 @@ export function createHaesh<Leaf extends object = Function>(
 	function hashOfObject(value: Record<string, unknown>): number {
 		const keys = sortedKeys(value);
 		const length = keys.length;
-		const base = top;
+		const base = stackTop;
 		let hash = mix(SEED_OBJECT ^ seed, length);
 		for (let i = 0; i < length; i++) {
 			const key = keys[i];
 			hash = mix(hash, hashString(key, seed));
 			hash = mix(hash, hashOf(value[key]));
-			valueStack[top++] = out;
+			valueStack[stackTop++] = canonical;
 		}
 
 		for (let entry = table.get(hash); entry !== undefined; entry = entry.next) {
 			const node = entry.deref();
 			if (node !== undefined && entry.size === length && !IS_ARRAY(node) && sameObject(node, keys, base)) {
 				clearSlots(base);
-				out = node;
+				canonical = node;
 				return entry.id;
 			}
 		}
@@ -455,14 +453,14 @@ export function createHaesh<Leaf extends object = Function>(
 
 	function hashOfArray(value: unknown[]): number {
 		const length = value.length;
-		const base = top;
+		const base = stackTop;
 		let hash = mix(SEED_ARRAY ^ seed, length);
 		let order: number[] | undefined;
 		if (sortArrays && length > 1) {
 			order = new Array(length);
 			for (let i = 0; i < length; i++) {
 				hashStack[i + base] = hashOf(value[i]);
-				valueStack[top++] = out;
+				valueStack[stackTop++] = canonical;
 				order[i] = i;
 			}
 			sortBase = base;
@@ -471,7 +469,7 @@ export function createHaesh<Leaf extends object = Function>(
 		} else {
 			for (let i = 0; i < length; i++) {
 				hash = mix(hash, hashOf(value[i]));
-				valueStack[top++] = out;
+				valueStack[stackTop++] = canonical;
 			}
 		}
 
@@ -479,7 +477,7 @@ export function createHaesh<Leaf extends object = Function>(
 			const node = entry.deref();
 			if (node !== undefined && IS_ARRAY(node) && node.length === length && sameItems(node, base, order, entry.order)) {
 				clearSlots(base);
-				out = node;
+				canonical = node;
 				return entry.id;
 			}
 		}
@@ -496,12 +494,12 @@ export function createHaesh<Leaf extends object = Function>(
 		switch (typeof value) {
 			case "object": {
 				if (value === null) {
-					out = value;
+					canonical = value;
 					return HASH_NULL;
 				}
 				const known = nodeEntries.get(value);
 				if (known !== undefined) {
-					out = value;
+					canonical = value;
 					return known.id;
 				}
 				if (IS_ARRAY(value)) return hashOfArray(value);
@@ -509,20 +507,20 @@ export function createHaesh<Leaf extends object = Function>(
 				return hashOfLeaf(value);
 			}
 			case "string":
-				out = value;
+				canonical = value;
 				return hashString(value, seed);
 			case "number":
-				out = value;
+				canonical = value;
 				return hashNumber(value, seed);
 			case "boolean":
-				out = value;
+				canonical = value;
 				return value ? HASH_TRUE : HASH_FALSE;
 			case "undefined":
-				out = value;
+				canonical = value;
 				return HASH_UNDEFINED;
 			case "bigint":
-				out = value;
-				return hashString(value.toString(), seed) ^ HASH_NAN;
+				canonical = value;
+				return hashString(value.toString(), seed) ^ BIGINT_TAG;
 			case "function":
 				return hashOfLeaf(value);
 			default:
@@ -530,7 +528,7 @@ export function createHaesh<Leaf extends object = Function>(
 		}
 	}
 
-	function canonWith(value: unknown, previous: unknown): unknown {
+	function canonicalWith(value: unknown, previous: unknown): unknown {
 		if (typeof value !== "object" && typeof value !== "function") {
 			if (typeof value === "symbol") hashOf(value);
 			return sameValueZero(value, previous) ? previous : value;
@@ -545,24 +543,24 @@ export function createHaesh<Leaf extends object = Function>(
 			nodeEntries.has(previous)
 		) {
 			if (IS_ARRAY(value)) {
-				if (IS_ARRAY(previous)) return canonArrayWith(value, previous);
+				if (IS_ARRAY(previous)) return canonicalArrayWith(value, previous);
 			} else if (!IS_ARRAY(previous) && isRecord(value)) {
-				return canonObjectWith(value as Record<string, unknown>, previous as Record<string, unknown>);
+				return canonicalObjectWith(value as Record<string, unknown>, previous as Record<string, unknown>);
 			}
 		}
 		hashOf(value);
-		return out;
+		return canonical;
 	}
 
-	function canonArrayWith(value: unknown[], previous: unknown[]): unknown {
+	function canonicalArrayWith(value: unknown[], previous: unknown[]): unknown {
 		const length = value.length;
-		const base = top;
+		const base = stackTop;
 		let changed = length !== previous.length;
 		for (let i = 0; i < length; i++) {
 			const before = previous[i];
-			const child = canonWith(value[i], before);
+			const child = canonicalWith(value[i], before);
 			if (child !== before) changed = true;
-			valueStack[top++] = child;
+			valueStack[stackTop++] = child;
 		}
 		if (!changed) {
 			clearSlots(base);
@@ -572,24 +570,24 @@ export function createHaesh<Leaf extends object = Function>(
 		for (let i = 0; i < length; i++) shallow[i] = valueStack[base + i];
 		clearSlots(base);
 		hashOf(shallow);
-		return out;
+		return canonical;
 	}
 
-	function canonObjectWith(value: Record<string, unknown>, previous: Record<string, unknown>): unknown {
+	function canonicalObjectWith(value: Record<string, unknown>, previous: Record<string, unknown>): unknown {
 		const keys = sortedKeys(value);
 		const length = keys.length;
-		const base = top;
+		const base = stackTop;
 		let changed = false;
 		for (let i = 0; i < length; i++) {
 			const key = keys[i];
 			if (HAS_OWN.call(previous, key)) {
 				const before = previous[key];
-				const child = canonWith(value[key], before);
+				const child = canonicalWith(value[key], before);
 				if (child !== before) changed = true;
-				valueStack[top++] = child;
+				valueStack[stackTop++] = child;
 			} else {
 				changed = true;
-				valueStack[top++] = canonWith(value[key], undefined);
+				valueStack[stackTop++] = canonicalWith(value[key], undefined);
 			}
 		}
 		if (!changed && length === (nodeEntries.get(previous) as NodeEntry).size) {
@@ -600,11 +598,11 @@ export function createHaesh<Leaf extends object = Function>(
 		for (let i = 0; i < length; i++) shallow[keys[i]] = valueStack[base + i];
 		clearSlots(base);
 		hashOf(shallow);
-		return out;
+		return canonical;
 	}
 
 	function resetWalk(): void {
-		out = undefined;
+		canonical = undefined;
 		addedEntries.length = 0;
 		createdKeys.length = 0;
 		replacedKeyEntries.length = 0;
@@ -656,10 +654,10 @@ export function createHaesh<Leaf extends object = Function>(
 		walking = true;
 		try {
 			if (typeof previous === "object" && previous !== null && nodeEntries.has(previous)) {
-				node = canonWith(value, previous) as object;
+				node = canonicalWith(value, previous) as object;
 			} else {
 				hashOf(value);
-				node = out as object;
+				node = canonical as object;
 			}
 		} catch (error) {
 			walking = false;
@@ -668,7 +666,7 @@ export function createHaesh<Leaf extends object = Function>(
 			throw error;
 		}
 		walking = false;
-		out = undefined;
+		canonical = undefined;
 		if (addedEntries.length !== 0) registry.register(node, addedEntries.slice());
 		if (addedEntries.length !== 0 || walkKeys.size !== 0) resetWalk();
 		if (node !== value) state.input_node_Map.set(value, node);
