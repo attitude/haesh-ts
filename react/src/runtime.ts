@@ -1,7 +1,7 @@
 import { createHaesh } from "haesh";
 import { memo } from "react";
 
-const [æ] = createHaesh({ functions: "identity" });
+const [æ] = createHaesh();
 
 /** Canonicalize plain data; pass anything unhashable through unchanged. */
 export function __haeshCanon<T>(value: T): T {

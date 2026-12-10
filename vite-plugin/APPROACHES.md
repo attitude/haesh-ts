@@ -9,11 +9,11 @@ Every approach below is implemented and independently toggleable; presets bundle
 | A | memo-inject | Babel: wrap top-level function components in `React.memo(C, __haeshPropsEqual)` | `memo: true` |
 | B | canon-literals | Babel: wrap object/array literals in JSX props with `__haeshCanon` | `canonicalizeJsxProps: true` |
 | C | canon-hook-deps | Babel: wrap non-primitive elements of hook dependency arrays with `__haeshCanon` | `canonicalizeHookDeps: true` |
-| D | jsx-canon | custom JSX runtime: canonicalize every props value at element creation | `jsxImportSource: "vite-plugin-haesh"` |
-| E | jsx-auto-memo | D + wrap every function-component type in cached `__haeshMemo` at `jsx()` time | `jsxImportSource: "vite-plugin-haesh/memo"` |
-| C′ | runtime-deps | `resolve.alias` shim for `react` that wraps the six deps-taking hooks, canonicalizing dep elements — C without Babel | alias `react` → `"vite-plugin-haesh/react"` |
+| D | jsx-canon | custom JSX runtime: canonicalize every props value at element creation | `jsxImportSource: "haesh-react"` |
+| E | jsx-auto-memo | D + wrap every function-component type in cached `__haeshMemo` at `jsx()` time | `jsxImportSource: "haesh-react/memo"` |
+| C′ | runtime-deps | `resolve.alias` shim for `react` that wraps the six deps-taking hooks, canonicalizing dep elements — C without Babel | alias `react` → `"haesh-react/react"` |
 | F | directives | `"use no haesh"` file- and component-level escape hatch for the Babel transforms | always on |
-| H | state-canon | `useHaeshState`: canonical state values, structurally-equal `set` bails out | `import { useHaeshState } from "vite-plugin-haesh/hooks"` |
+| H | state-canon | `useHaeshState`: canonical state values, structurally-equal `set` bails out | `import { useHaeshState } from "haesh-react/hooks"` |
 
 Presets: `inject` = A+B+C (all build-time), `runtime` = E (config-only), `hybrid` = E+C (the synthesis), `runtime-hybrid` = E+C′ (the synthesis with zero Babel — the plugin's `config()` wires both the jsxImportSource and the alias).
 
@@ -24,12 +24,20 @@ Considered, documented, not built:
 - **Data-boundary canonicalization** — canonicalize at fetch/store/selector edges (e.g. a TanStack Query `select`, a Redux selector). Architecturally the cleanest place (stability at the source), but it is app integration, not a plugin transform. H is its React-local special case.
 - **Pairing with React Compiler** — the compiler already solves callbacks and value memoization with real analysis; haesh would only add cross-instance structural sharing. If the compiler is available, use it and haesh becomes a data-layer tool, not a render-layer one.
 
+### React Native (Metro/Hermes)
+
+The approaches transfer to React Native cleanly — Metro's transformer *is* Babel, so the extraction below was the only prerequisite. Package layout: the bundler-agnostic runtime lives in **`haesh-react`** (comparator, jsx runtimes, hooks, react shim), the transforms in **`babel-plugin-haesh`**, and `vite-plugin-haesh` is thin Vite glue over both. The old `vite-plugin-haesh/*` subpaths are gone: import them from `haesh-react`. On RN, the hybrid winner is two lines of `babel.config.js`: the preset's `jsxImportSource: "haesh-react/memo"` (E) plus `babel-plugin-haesh` with `canonicalizeHookDeps: true` (C). C′ is pointless on Metro — Babel is mandatory there, so the scoped transform wins outright.
+
+Hermes specifics, verified at the core level:
+
+- **Core requires `WeakRef` + `FinalizationRegistry`** — recent Hermes/RN only; re-run the core GC-reclamation test under Hermes before trusting on-device memory behavior. The economics favor RN otherwise: Fabric commits make skipped re-renders worth more, and the RN style idiom (`style={[styles.a, { opacity }]}`) is exactly the fresh-but-equal data haesh collapses. Hermes has no JIT, so re-derive the overhead table there before setting defaults.
+
 ### Build-pipeline note (what Vite actually gives you)
 
 Vite's own transform is esbuild (rolldown/oxc in the rolldown-vite line), and esbuild exposes **no AST plugin API** — only options. So there are exactly two integration surfaces: esbuild *options* (`jsxImportSource` — how D/E hook in with zero parsing) and the Vite plugin `transform` hook, where the plugin must bring its own parser (we bring Babel for A/B/C/F). Two consequences:
 
 - **A parser of our own is avoidable.** The `runtime-hybrid` preset (E+C′) reaches full hybrid coverage through config alone — esbuild compiles the JSX, the alias redirects `react`. No Babel, no SWC, no second parse.
-- **When Babel is already there, use it.** Most real Vite React apps run `@vitejs/plugin-react` (Babel — it provides Fast Refresh), so our separate Babel pass is a second parse of every file. The A/B/C transforms could ship as a plain Babel plugin passed into plugin-react's `babel.plugins` (one parse, same semantics); the same idea ports to SWC (`plugin-react-swc`) or oxc later. That packaging change is the main open follow-up for the inject/hybrid path.
+- **When Babel is already there, use it.** Most real Vite React apps run `@vitejs/plugin-react` (Babel — it provides Fast Refresh), so a separate Babel pass is a second parse of every file. The A/B/C transforms now ship as a standalone **`babel-plugin-haesh`** (this plugin's `transform` is a thin wrapper over it): pass it into plugin-react's `babel.plugins` — or React Native's `babel.config.js` — for one parse with the same semantics. An SWC (`plugin-react-swc`) or oxc port remains the open follow-up.
 
 ## What the experiments established
 

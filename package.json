@@ -38,6 +38,7 @@
 		"lint": "eslint .",
 		"test:watch": "bun test --watch",
 		"test:oracle": "vitest run",
+		"test:packages": "bun run dist && cd react && tsc --noEmit -p . && bun test && cd ../babel-plugin && tsc --noEmit -p . && bun test && cd ../vite-plugin && tsc --noEmit -p . && bun test",
 		"test:gaps": "oracle-gaps --package . --source src/index.ts --seed 20261209 --pool forks"
 	},
 	"devDependencies": {
@@ -57,6 +58,8 @@
 	},
 	"workspaces": [
 		"web",
-		"vite-plugin"
+		"vite-plugin",
+		"react",
+		"babel-plugin"
 	]
 }

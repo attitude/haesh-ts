@@ -5,27 +5,18 @@
 	"description": "Vite plugin that auto-memoizes React components via haesh structural sharing",
 	"type": "module",
 	"exports": {
-		".": "./src/index.ts",
-		"./runtime": "./src/runtime.ts",
-		"./jsx-runtime": "./src/jsx-runtime.ts",
-		"./jsx-dev-runtime": "./src/jsx-dev-runtime.ts",
-		"./memo/jsx-runtime": "./src/jsx-runtime-memo.ts",
-		"./memo/jsx-dev-runtime": "./src/jsx-dev-runtime-memo.ts",
-		"./hooks": "./src/hooks.ts",
-		"./react": "./src/react-shim.ts"
+		".": "./src/index.ts"
 	},
 	"scripts": { "test": "bun test" },
 	"dependencies": {
 		"@babel/core": "^7",
-		"haesh": "file:.."
+		"babel-plugin-haesh": "workspace:*"
 	},
-	"peerDependencies": { "react": ">=18" },
+	"peerDependencies": { "haesh-react": "^0.1.0", "react": ">=18" },
 	"devDependencies": {
 		"@types/babel__core": "^7",
 		"@types/react": "^19",
 		"react": "^19",
-		"react-dom": "^19",
-		"@happy-dom/global-registrator": "^15",
 		"vite": "^6"
 	}
 }
