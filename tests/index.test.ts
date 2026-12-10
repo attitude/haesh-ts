@@ -509,3 +509,46 @@ test("previous: a __proto__ key stays an own property", () => {
 	expect(next).toBe(æ(JSON.parse(text(2))));
 	expect(æ(JSON.parse(text(1)), previous)).toBe(previous);
 });
+
+test("previous: a getter that mutates previous does not change the result", () => {
+	const [æ] = createHaesh();
+	const record = æ({ a: 1, b: 1 }) as Record<string, number>;
+	const next = æ(
+		{
+			a: 1,
+			get b() {
+				record.a = 2;
+				return 2;
+			},
+		},
+		record
+	);
+	expect(next).toEqual({ a: 1, b: 2 });
+	expect(next).toBe(æ({ a: 1, b: 2 }));
+
+	const wide = æ({ a: 1, b: 1, c: 1 }) as Record<string, number>;
+	const narrow = æ(
+		{
+			a: 1,
+			get b() {
+				wide.a = 2;
+				return 1;
+			},
+		},
+		wide
+	);
+	expect(narrow).toEqual({ a: 1, b: 1 });
+
+	const tuple = æ([1, 1]) as number[];
+	const input = [1];
+	Object.defineProperty(input, 1, {
+		enumerable: true,
+		get() {
+			tuple[0] = 2;
+			return 2;
+		},
+	});
+	const item = æ(input, tuple);
+	expect(item).toEqual([1, 2]);
+	expect(item).toBe(æ([1, 2]));
+});

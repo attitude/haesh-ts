@@ -522,17 +522,21 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 
 	function canonArrayWith(value: unknown[], previous: unknown[]): unknown {
 		const length = value.length;
-		let shallow: unknown[] | undefined = length === previous.length ? undefined : new Array(length);
+		const base = top;
+		let changed = length !== previous.length;
 		for (let i = 0; i < length; i++) {
-			const child = canonWith(value[i], previous[i]);
-			if (shallow === undefined) {
-				if (child === previous[i]) continue;
-				shallow = new Array(length);
-				for (let j = 0; j < i; j++) shallow[j] = previous[j];
-			}
-			shallow[i] = child;
+			const before = previous[i];
+			const child = canonWith(value[i], before);
+			if (child !== before) changed = true;
+			valueStack[top++] = child;
 		}
-		if (shallow === undefined) return previous;
+		if (!changed) {
+			clearSlots(base);
+			return previous;
+		}
+		const shallow = new Array(length);
+		for (let i = 0; i < length; i++) shallow[i] = valueStack[base + i];
+		clearSlots(base);
 		hashOf(shallow);
 		return out;
 	}
@@ -540,23 +544,27 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 	function canonObjectWith(value: Record<string, unknown>, previous: Record<string, unknown>): unknown {
 		const keys = Object.keys(value);
 		const length = keys.length;
-		let shallow: Record<string, unknown> | undefined;
+		const base = top;
+		let changed = false;
 		for (let i = 0; i < length; i++) {
 			const key = keys[i];
-			const own = HAS_OWN.call(previous, key);
-			const child = own ? canonWith(value[key], previous[key]) : value[key];
-			if (shallow === undefined) {
-				if (own && child === previous[key]) continue;
-				shallow = Object.create(null) as Record<string, unknown>;
-				for (let j = 0; j < i; j++) shallow[keys[j]] = previous[keys[j]];
+			if (HAS_OWN.call(previous, key)) {
+				const before = previous[key];
+				const child = canonWith(value[key], before);
+				if (child !== before) changed = true;
+				valueStack[top++] = child;
+			} else {
+				changed = true;
+				valueStack[top++] = value[key];
 			}
-			shallow[key] = child;
 		}
-		if (shallow === undefined) {
-			if (length === (nodeEntries.get(previous) as NodeEntry).size) return previous;
-			shallow = Object.create(null) as Record<string, unknown>;
-			for (let j = 0; j < length; j++) shallow[keys[j]] = previous[keys[j]];
+		if (!changed && length === (nodeEntries.get(previous) as NodeEntry).size) {
+			clearSlots(base);
+			return previous;
 		}
+		const shallow = Object.create(null) as Record<string, unknown>;
+		for (let i = 0; i < length; i++) shallow[keys[i]] = valueStack[base + i];
+		clearSlots(base);
 		hashOf(shallow);
 		return out;
 	}
