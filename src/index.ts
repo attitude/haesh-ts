@@ -441,6 +441,20 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 
 	function hashOf(value: unknown): number {
 		switch (typeof value) {
+			case "object": {
+				if (value === null) {
+					out = value;
+					return HASH_NULL;
+				}
+				const known = nodeEntries.get(value);
+				if (known !== undefined) {
+					out = value;
+					return known.id;
+				}
+				if (IS_ARRAY(value)) return hashOfArray(value);
+				if (isRecord(value)) return hashOfObject(value as Record<string, unknown>);
+				return hashOfLeaf(value);
+			}
 			case "string":
 				out = value;
 				return hashString(value);
@@ -458,20 +472,6 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 				return Number(BigInt.asIntN(32, value)) ^ HASH_NAN;
 			case "function":
 				return hashOfLeaf(value);
-			case "object": {
-				if (value === null) {
-					out = value;
-					return HASH_NULL;
-				}
-				const known = nodeEntries.get(value);
-				if (known !== undefined) {
-					out = value;
-					return known.id;
-				}
-				if (IS_ARRAY(value)) return hashOfArray(value);
-				if (isRecord(value)) return hashOfObject(value as Record<string, unknown>);
-				return hashOfLeaf(value);
-			}
 			default:
 				throw new TypeError("haesh cannot hash symbol");
 		}
@@ -523,6 +523,7 @@ export function createHaesh<Leaf extends object = Function>(options: CreateOptio
 		}
 		const memo = state.input_node_Map.get(value);
 		if (memo !== undefined) return memo as ReadonlyDeep<T>;
+		if (nodeEntries.has(value)) return value as ReadonlyDeep<T>;
 		if (!IS_ARRAY(value) && !isRecord(value)) {
 			throw new TypeError(`haesh cannot hash ${TO_STRING.call(value)}`);
 		}
