@@ -9,6 +9,17 @@ test("records: key order does not matter, values do", () => {
 	expect(æ({ a: 1, b: 2 })).not.toBe(æ({ a: 1, b: 2, c: 3 }));
 });
 
+test("records store their keys sorted, small and large", () => {
+	const [æ] = createHaesh();
+	for (const size of [4, 17, 40]) {
+		const names = Array.from({ length: size }, (_, i) => `k${String(i).padStart(2, "0")}`);
+		const shuffled = names.map((_, i) => names[(i * 7 + 3) % size]);
+		const node = æ(Object.fromEntries(shuffled.map((name) => [name, name])));
+		expect(Object.keys(node)).toEqual(names);
+		expect(æ(Object.fromEntries(names.map((name) => [name, name])))).toBe(node);
+	}
+});
+
 // Regression: a previous implementation omitted the property name from the object sum.
 test("different key names are not equal", () => {
 	const [æ] = createHaesh();

@@ -11,6 +11,7 @@ const HASH_FALSE = 0x3c6ef372;
 const HASH_UNDEFINED = 0x510e527f;
 const HASH_NULL = 0x1f83d9ab;
 const HASH_NAN = 0x7fc00000;
+const INSERTION_SORT_LIMIT = 16;
 
 const FLOAT = new Float64Array(1);
 const FLOAT_WORDS = new Int32Array(FLOAT.buffer);
@@ -160,7 +161,13 @@ function sortedOrder(keys: string[]): number[] | undefined {
 	for (let i = 1; i < keys.length; i++) {
 		if (keys[i - 1] > keys[i]) {
 			const order = Array.from(keys, (_, index) => index);
-			return order.sort((a, b) => (keys[a] < keys[b] ? -1 : 1));
+			if (keys.length > INSERTION_SORT_LIMIT) return order.sort((a, b) => (keys[a] < keys[b] ? -1 : 1));
+			for (let k = i; k < keys.length; k++) {
+				let j = k;
+				for (; j > 0 && keys[order[j - 1]] > keys[k]; j--) order[j] = order[j - 1];
+				order[j] = k;
+			}
+			return order;
 		}
 	}
 	return undefined;
