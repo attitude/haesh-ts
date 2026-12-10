@@ -1,6 +1,6 @@
 # babel-plugin-haesh
 
-Babel plugin for [haesh](../README.md) auto-memoization: wraps top-level JSX components in `__haeshMemo`, canonicalizes JSX object/array literal props and hook dependency arrays. `"use no haesh"` (file or function directive) opts out. Sets `metadata.haeshModified` when the file changed.
+Babel plugin for [haesh](../README.md) auto-memoization: wraps top-level JSX components in `__haeshMemo`, canonicalizes JSX object/array literal props and hook dependency arrays. `"use no haesh"` (file or function directive) opts out. Sets `metadata.haeshModified` when the file changed. The decision rules, for example which names are components and which hooks take a dependency array, come from [`haesh-transform-core`](../transform-core/README.md). The hook rule matches `useX(...)` and `React.useX(...)` calls of `useEffect`, `useLayoutEffect`, `useInsertionEffect`, `useMemo`, `useCallback` and `useImperativeHandle`.
 
 | Option | Default | Effect |
 | --- | --- | --- |

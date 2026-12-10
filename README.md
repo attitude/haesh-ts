@@ -98,6 +98,42 @@ Reading the table: re-hashing an unchanged input costs about the same as `Object
 
 One memory note: a canonical value stays alive at least as long as any input instance it was derived from — dropping all references to both frees it automatically.
 
+## Packages
+
+This repository is a Bun workspace. The root package is the core library. The other packages use it to auto-memoize React components.
+
+| Folder | Package | What it does | Depends on |
+| --- | --- | --- | --- |
+| [`src/`](./src/index.ts) | `haesh` | Core library: `createHaesh` and `æ` | none |
+| [`react/`](./react/README.md) | `haesh-react` | React runtime: memo comparator, JSX runtimes, hooks, `react` shim | `haesh` |
+| [`transform-core/`](./transform-core/README.md) | `haesh-transform-core` | Parser-neutral decision rules for the compiler plugins | none |
+| [`babel-plugin/`](./babel-plugin/README.md) | `babel-plugin-haesh` | Babel plugin, for Babel and Metro builds | `haesh-transform-core`; peers `@babel/core`, `haesh-react` |
+| [`vite-plugin/`](./vite-plugin/README.md) | `vite-plugin-haesh` | Vite adapter: runs `babel-plugin-haesh` and sets the presets | `babel-plugin-haesh`, `@babel/core`; peers `haesh-react`, `react` |
+| `web/` | `haesh-docs` | Demo site, built into `docs/` | `react` |
+
+The plugins add `haesh-react/runtime` imports to your source files. Install `haesh-react` in your app when you use a plugin.
+
+## Development
+
+| Script | What it does |
+| --- | --- |
+| `bun run test` | Runs the Bun tests |
+| `bun run test:packages` | Builds `dist/`, then type-checks and tests each package |
+| `bun run test:oracle` | Runs the oracle laws in `tests/*.oracle.ts` with Vitest |
+| `bun run test:gaps` | Runs mutation testing on the core, `transform-core` and `babel-plugin`, and reports changes that no oracle law catches |
+| `bun run typecheck` | Type-checks `src/` and `tests/` |
+| `bun run lint` | Runs ESLint |
+| `bun run dist` | Builds the core into `dist/` |
+| `bun run dev` | Starts the demo site |
+
+The oracles use [`@tanstack/oracles`](https://www.npmjs.com/package/@tanstack/oracles). Each oracle file states the laws for one part of the code:
+
+- [`tests/haesh.oracle.ts`](./tests/haesh.oracle.ts): the core library.
+- [`tests/haesh-react.oracle.ts`](./tests/haesh-react.oracle.ts): `__haeshCanon`, `__haeshPropsEqual`, `__haeshMemo` and `useHaeshState` in `haesh-react`.
+- [`tests/haesh-transform.oracle.ts`](./tests/haesh-transform.oracle.ts): `babel-plugin-haesh`, the Vite `transform` and the rules in `haesh-transform-core`.
+
+Known bugs are pinned as limits. Calibrations prove that each law fails on a broken implementation. Vitest runs the oracles with `--expose-gc`, so the core laws can force garbage collection.
+
 ## A React Hook
 
 ```ts
