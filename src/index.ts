@@ -339,8 +339,8 @@ export function createHaesh(options: CreateOptions = {}) {
 					return known;
 				}
 				if (IS_ARRAY(value)) return edgeOfArray(value as unknown[]);
-				const ctor = (value as object).constructor;
-				if (ctor === Object || ctor === undefined)
+				const proto = Object.getPrototypeOf(value);
+				if (proto === Object.prototype || proto === null)
 					return edgeOfObject(value as Record<string, unknown>);
 				throw new TypeError(`haesh cannot hash ${TO_STRING.call(value)}`);
 			}
