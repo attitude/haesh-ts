@@ -26,7 +26,7 @@ Considered, documented, not built:
 
 ### React Native (Metro/Hermes)
 
-The approaches transfer to React Native cleanly — Metro's transformer *is* Babel, so the extraction below was the only prerequisite. Package layout: the bundler-agnostic runtime lives in **`haesh-react`** (comparator, jsx runtimes, hooks, react shim), the transforms in **`babel-plugin-haesh`**, and `vite-plugin-haesh` is thin Vite glue over both. The old `vite-plugin-haesh/*` subpaths are gone: import them from `haesh-react`. On RN, the hybrid winner is two lines of `babel.config.js`: the preset's `jsxImportSource: "haesh-react/memo"` (E) plus `babel-plugin-haesh` with `canonicalizeHookDeps: true` (C). C′ is pointless on Metro — Babel is mandatory there, so the scoped transform wins outright.
+The approaches transfer to React Native cleanly — Metro's transformer *is* Babel, so the extraction below was the only prerequisite. Package layout: the bundler-agnostic runtime lives in **`haesh-react`** (comparator, jsx runtimes, hooks, react shim), the transforms in **`babel-plugin-haesh`**, their parser-neutral decision rules in **`haesh-transform-core`**, and `vite-plugin-haesh` is thin Vite glue over both. The old `vite-plugin-haesh/*` subpaths are gone: import them from `haesh-react`. On RN, the hybrid winner is two lines of `babel.config.js`: the preset's `jsxImportSource: "haesh-react/memo"` (E) plus `babel-plugin-haesh` with `canonicalizeHookDeps: true` (C). C′ is pointless on Metro — Babel is mandatory there, so the scoped transform wins outright.
 
 Hermes specifics, verified at the core level:
 
@@ -50,7 +50,7 @@ Vite's own transform is esbuild (rolldown/oxc in the rolldown-vite line), and es
 
 ## Measured overhead
 
-(medians, Bun, Apple Silicon — `bun bench.jsx.ts`; typical props: two fresh data objects, a closure, a string child)
+(medians, Bun, Apple Silicon — `bun bench.jsx.ts` in `react/`; typical props: two fresh data objects, a closure, a string child)
 
 | operation | ns/op | vs plain `jsx()` |
 | --- | --- | --- |

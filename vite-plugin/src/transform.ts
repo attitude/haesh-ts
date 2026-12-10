@@ -16,9 +16,6 @@ export interface ResolvedOptions {
 	canonicalizeHookDeps?: boolean;
 }
 
-// Thin glue over babel-plugin-haesh: the AST logic lives there; this wrapper
-// pins the runtime import to vite-plugin-haesh's re-export shim and keeps the
-// null-on-unmodified contract Vite expects (read from Babel file metadata).
 export function transform(
 	code: string,
 	id: string,

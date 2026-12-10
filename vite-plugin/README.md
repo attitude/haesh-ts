@@ -22,7 +22,7 @@ haesh({
 	// "inject" (all build-time), "runtime" (config-only),
 	// "hybrid" (winner — see APPROACHES.md), "runtime-hybrid" (hybrid, no Babel)
 	preset: undefined,
-	// Approach A: wrap every function component in React.memo(C, haeshPropsEqual)
+	// Approach A: wrap every function component in React.memo(C, __haeshPropsEqual)
 	memo: true, // default
 	// Approach B: wrap inline object/array literals in JSX props with a safe
 	// canonicalizer, so fresh literals become reference-stable across renders
