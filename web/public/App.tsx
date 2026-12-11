@@ -1,26 +1,8 @@
 import { CSSProperties, memo, useEffect, useState } from "react";
 import "./index.css";
-import { createHaesh, State } from "@/index";
+import { createHaesh } from "@/index";
 
-const ref: { current: State | null } = { current: null };
-
-const [æ, æDestruct] = createHaesh({
-	ref: (state) => {
-		ref.current = state;
-	},
-});
-
-function debug(): Record<string, unknown> {
-	const state = ref.current;
-
-	return {
-		"Reference keys count": state?.referenceKey_object_Map.size,
-		"Reference keys": state
-			? [...state.referenceKey_object_Map.keys()].join(", ")
-			: undefined,
-		"GC: queue size": state?.referenceKey_queue_Map.size,
-	};
-}
+const [æ, æDestruct] = createHaesh();
 
 const styles: Record<string, CSSProperties> = {
 	noMargins: { margin: 0 },
@@ -49,11 +31,8 @@ export function App() {
 
 	useEffect(() => () => æDestruct(), []);
 
-	// console.log("Current", debug());
-
 	return (
 		<Screen style={æ({ ...styles.stack, ...styles.gap })}>
-			{/* <button onClick={() => æ.setMaxAge(1000)}>Clear older than 1s</button> */}
 			<h1 style={styles.noMargins}>hæsh</h1>
 			<p style={styles.noMargins}>
 				This app re-renders every 100 milliseconds to demonstrate the difference
@@ -89,8 +68,7 @@ export function App() {
 						hour: new Date(time).getHours(),
 						minute: new Date(time).getMinutes(),
 						second: new Date(time).getSeconds(),
-					},
-					1500
+					}
 				)}
 			/>
 
@@ -102,8 +80,7 @@ export function App() {
       hour: new Date(time).getHours(),
       minute: new Date(time).getMinutes(),
       second: new Date(time).getSeconds(),
-    },
-    1000
+    }
   )}
 />
 `}</pre>
