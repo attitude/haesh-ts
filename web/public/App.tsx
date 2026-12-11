@@ -1,8 +1,31 @@
-import { CSSProperties, memo, useEffect, useState } from "react";
+import { CSSProperties, memo, useEffect, useRef, useState } from "react";
 import "./index.css";
-import { createHaesh } from "@/index";
+import { createHaesh, State, TableEntry } from "@/index";
 
-const [æ, æDestruct] = createHaesh();
+const ref: { current: State | null } = { current: null };
+
+const [æ, æDestruct] = createHaesh({
+	ref: (state) => {
+		ref.current = state;
+	},
+});
+
+function debug(): Record<string, unknown> {
+	const state = ref.current;
+	let liveNodes = 0;
+
+	for (const head of state?.node_table.values() ?? []) {
+		for (let entry: TableEntry | undefined = head; entry; entry = entry.next) {
+			if (entry.deref() !== undefined) liveNodes++;
+		}
+	}
+
+	return {
+		"Live canonical nodes": liveNodes,
+		"Hash buckets": state?.node_table.size,
+		"Leaf keys": state?.leaf_key_Map.size,
+	};
+}
 
 const styles: Record<string, CSSProperties> = {
 	noMargins: { margin: 0 },
@@ -30,6 +53,22 @@ export function App() {
 	}, []);
 
 	useEffect(() => () => æDestruct(), []);
+
+	const previousTime = useRef<ClockProps["time"]>(undefined);
+	const stableTime = æ(
+		{
+			hour: new Date(time).getHours(),
+			minute: new Date(time).getMinutes(),
+			second: new Date(time).getSeconds(),
+		},
+		previousTime.current
+	);
+
+	useEffect(() => {
+		previousTime.current = stableTime;
+	});
+
+	// console.log("Current", debug());
 
 	return (
 		<Screen style={æ({ ...styles.stack, ...styles.gap })}>
@@ -63,25 +102,27 @@ export function App() {
 			<Clock
 				title="Stable Clock"
 				description="This clock uses stable object references thanks to the `æ` function."
-				time={æ(
-					{
-						hour: new Date(time).getHours(),
-						minute: new Date(time).getMinutes(),
-						second: new Date(time).getSeconds(),
-					}
-				)}
+				time={stableTime}
 			/>
 
-			<pre style={styles.codeBlock}>{`<Clock
+			<pre style={styles.codeBlock}>{`const previousTime = useRef(undefined);
+const stableTime = æ(
+  {
+    hour: new Date(time).getHours(),
+    minute: new Date(time).getMinutes(),
+    second: new Date(time).getSeconds(),
+  },
+  previousTime.current
+);
+
+useEffect(() => {
+  previousTime.current = stableTime;
+});
+
+<Clock
   title="Stable Clock"
   description="This clock uses stable object references thanks to the \`æ\` function."
-  time={æ(
-    {
-      hour: new Date(time).getHours(),
-      minute: new Date(time).getMinutes(),
-      second: new Date(time).getSeconds(),
-    }
-  )}
+  time={stableTime}
 />
 `}</pre>
 
