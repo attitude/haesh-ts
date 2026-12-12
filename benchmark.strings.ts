@@ -3,7 +3,7 @@ import { createHaesh } from "./src/index.ts";
 const count = 512;
 let sink = 0;
 console.log("Characters, string distribution, median nanoseconds per record");
-for (const length of [128, 1024, 16384]) {
+for (const length of [128, 1024, 4096, 16384]) {
 	for (const scenario of ["shared", "rotating", "distinct", "middle", "equal copies"]) {
 		const times: number[] = [];
 		for (let sample = 0; sample < 15; sample++) {

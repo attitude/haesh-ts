@@ -397,7 +397,7 @@ test("a number crafted against a node id does not collide in records", () => {
 test("long strings with the same prefix, middle and suffix keep distinct hashes", () => {
 	let state: State | undefined;
 	const [æ] = createHaesh({ ref: (s) => (state = s) });
-	const inputs = Array.from({ length: 256 }, (_, i) => "x".repeat(256) + String(i).padEnd(1024, "y"));
+	const inputs = Array.from({ length: 256 }, (_, i) => "x".repeat(256) + String(i).padEnd(4096, "y"));
 	const nodes = inputs.map((text) => æ({ text }));
 	expect(new Set(nodes).size).toBe(inputs.length);
 	expect(longestChain(state!)).toBeLessThanOrEqual(8);

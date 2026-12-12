@@ -501,7 +501,7 @@ export function createHaesh<Leaf extends object = Function>(
 	let stringHashes: WeakRef<StringHash[]> | undefined;
 
 	function hashString(value: string): number {
-		if (value.length < 1024) return computeStringHash(value, seed);
+		if (value.length < 4096) return computeStringHash(value, seed);
 		let cache = stringHashes?.deref();
 		if (!cache) {
 			cache = [];
