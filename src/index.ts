@@ -518,10 +518,6 @@ export function createHaesh<Leaf extends object = Function>(
 	}
 
 	function hashOf(value: unknown): number {
-		if (typeof value === "number") {
-			canonical = value;
-			return hashNumber(value, seed);
-		}
 		switch (typeof value) {
 			case "object": {
 				if (value === null) {
@@ -540,6 +536,9 @@ export function createHaesh<Leaf extends object = Function>(
 			case "string":
 				canonical = value;
 				return value.length < 4096 ? hashString(value, seed) : hashLongString(value);
+			case "number":
+				canonical = value;
+				return hashNumber(value, seed);
 			case "boolean":
 				canonical = value;
 				return value ? HASH_TRUE : HASH_FALSE;
