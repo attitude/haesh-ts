@@ -1,16 +1,3 @@
-// Honest benchmark for haesh.
-//
-// It measures three DISTINCT costs that the old benchmark blended into one ratio:
-//   1. cold miss              - brand-new structure, full work (sum build + freeze + insert)
-//   2. warm hit, same object  - same input reference again, identity fast path
-//   3. warm hit, equal object - structurally-equal FRESH object, the actual re-render case
-//
-// It compares (3) against the things haesh actually replaces: a deep-equal check
-// (what useMemo does), a JSON.stringify key, and structuredClone. It also measures
-// bare Object.freeze so we can see what making freeze optional would save.
-//
-// Run: bun run benchmark.honest.ts
-
 import { dequal } from "dequal";
 import { createHaesh } from "./src/index.ts";
 
@@ -67,7 +54,6 @@ function clone<T>(v: T): T {
 	return out as T;
 }
 
-// deep-equal baseline: what useMemo + fast-deep-equal does to decide reuse
 function deepEqual(a: unknown, b: unknown): boolean {
 	if (a === b) return true;
 	if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
@@ -143,6 +129,13 @@ const clones = dataset.map(clone);
 console.log(`haesh honest benchmark  (N=${N} unique records, ${SAMPLES} samples, warmup ${WARMUP})\n`);
 
 console.log("1. cold miss  (full work)");
+const flatRecords = dataset.map((_, id) => ({ id }));
+bench("cold (flat)", N, () => {
+	const [ae] = createHaesh();
+	return () => {
+		for (let i = 0; i < N; i++) sink(ae(flatRecords[i]));
+	};
+});
 bench("cold", N, () => {
 	const [ae] = createHaesh();
 	return () => {
@@ -150,7 +143,7 @@ bench("cold", N, () => {
 	};
 });
 
-console.log("\n2. warm hit, same input object  (identity fast path)");
+console.log("\n2. warm hit, canonical result");
 bench("warm-same", N, () => {
 	const [ae] = createHaesh();
 	const canon = dataset.map((d) => ae(d));
@@ -169,7 +162,7 @@ bench("warm-input (memoized instance)", N, () => {
 	};
 });
 
-console.log("\n3. warm hit, structurally-equal NEW object  (re-render, worst case)");
+console.log("\n3. fresh inputs");
 bench("warm-equal (deep fresh)", N, () => {
 	const [ae] = createHaesh();
 	dataset.forEach((d) => ae(d));
@@ -177,6 +170,16 @@ bench("warm-equal (deep fresh)", N, () => {
 		for (let i = 0; i < N; i++) sink(ae(clones[i]));
 	};
 });
+for (const changed of [false, true]) {
+	bench(changed ? "previous (changed id)" : "previous (deep equal)", N, () => {
+		const [ae] = createHaesh();
+		const previous = dataset.map((item) => ae(item));
+		const inputs = changed ? clones.map((item, i) => ({ ...item, id: i + N })) : clones;
+		return () => {
+			for (let i = 0; i < N; i++) sink(ae(inputs[i], previous[i]));
+		};
+	});
+}
 // shallow-fresh top level, children are the canonical refs (spread-props pattern).
 // Intended usage: children hit the identity fast path.
 bench("warm-shallow (canon kids)", N, () => {
@@ -195,17 +198,17 @@ console.log("\n4. memory: are unreferenced canonical values reclaimable?");
 	// hash TEMPORARY inputs: the input memo intentionally keeps a node alive
 	// while its input instance lives, so long-lived inputs would pin nodes
 	dataset.forEach((d) => ae(clone(d)));
-	console.log(`  after hashing:            nodes=${captured!.node_table.size}`);
+	console.log(`  after hashing:            buckets=${captured!.node_table.size}`);
 	Bun.gc(true);
 	await new Promise((r) => setTimeout(r, 60));
 	Bun.gc(true);
 	await new Promise((r) => setTimeout(r, 60));
-	console.log(`  after GC (refs dropped):  nodes=${captured!.node_table.size}`);
+	console.log(`  after GC (refs dropped):  buckets=${captured!.node_table.size}`);
 }
 
 // Baselines on the re-render workload: what haesh competes against ------------
 console.log("\n========== baselines (re-render workload) ==========");
-bench("deep-equal (useMemo)", N, () => {
+bench("deep-equal (custom)", N, () => {
 	return () => {
 		for (let i = 0; i < N; i++) SINK += deepEqual(clones[i], dataset[i]) ? 1 : 0;
 	};

@@ -91,26 +91,34 @@ Clears all internal state. Usable directly as a React `useEffect` cleanup. Usual
 
 ## Performance
 
-Numbers from `bun run benchmark.honest.ts` (Bun 1.3.13, Apple M5, 4000 records with ~70k nodes in total). Each value is the median of 5 runs. Each run started with 87.6% to 94.0% CPU idle. Slowdown is relative to the creation of a bare shallow object, the cheapest alternative. Rows marked `æ` are haesh. The other rows are baselines. The rows are sorted by cost.
+Run `bun run benchmark.honest.ts` to measure time. Each row shows the median of three runs on Bun 1.3.13 (macOS, arm64). Each run used five warmup passes and 30 timed passes over 4,000 records. Throughput and slowdown use the median time. Slowdown compares each operation with object spread.
 
-| scenario | time | operations/sec | slowdown |
-| --- | --- | --- | --- |
-| bare object creation `{ ...obj }` | ~17 ns | ~58,000,000 | 1x |
-| bare array creation `[...arr]` | ~20 ns | ~51,000,000 | ~1.1x |
-| `æ` warm hit, canonical value (identity) | ~34 ns | ~30,000,000 | ~1.9x |
-| `æ` warm hit, same input instance re-hashed (unchanged props object) | ~36 ns | ~28,000,000 | ~2.1x |
-| frozen object `Object.freeze({ ...obj })` | ~38 ns | ~27,000,000 | ~2.2x |
-| `æ` warm hit, shallow-fresh object with canonical children — the typical re-render | ~286 ns | ~3,500,000 | ~17x |
-| building a fresh deep tree (per record) | ~756 ns | ~1,300,000 | ~44x |
-| deep-equal check (what `useMemo` comparison costs) | ~804 ns | ~1,200,000 | ~46x |
-| `æ` warm hit, fully fresh deep tree (every node rebuilt) | ~2,653 ns | ~380,000 | ~153x |
-| `æ` cold miss (first time a structure is seen) | ~3,585 ns | ~280,000 | ~207x |
+| Scenario | Time | Operations per second | Slowdown |
+| --- | ---: | ---: | ---: |
+| Array spread `[...arr]` | 17.3 ns | 57,803,000 | 1.0× |
+| Object spread `{ ...obj }` | 18.0 ns | 55,556,000 | 1.0× |
+| `æ` canonical result | 36.7 ns | 27,248,000 | 2.0× |
+| `æ` same input instance | 37.1 ns | 26,954,000 | 2.1× |
+| `Object.freeze` on a prepared copy | 38.1 ns | 26,247,000 | 2.1× |
+| `æ` cold miss, flat record `{ id }` | 180.4 ns | 5,543,000 | 10.0× |
+| `æ` shallow copy with canonical children | 328.9 ns | 3,040,000 | 18.3× |
+| Build a fresh tree | 759.9 ns | 1,316,000 | 42.2× |
+| `dequal` deep equality check | 769.7 ns | 1,299,000 | 42.8× |
+| Custom deep equality check | 819.1 ns | 1,221,000 | 45.5× |
+| `æ` fresh equal tree with `previous` | 1,819.4 ns | 550,000 | 101.1× |
+| `æ` fresh tree with a changed `id` and `previous` | 2,240.4 ns | 446,000 | 124.5× |
+| `JSON.stringify` | 2,382.4 ns | 420,000 | 132.4× |
+| `æ` fresh equal tree | 2,923.9 ns | 342,000 | 162.4× |
+| `æ` cold miss, nested record | 3,469.7 ns | 288,000 | 192.8× |
+| `structuredClone` | 5,461.4 ns | 183,000 | 303.4× |
 
-Reading the table: `æ` re-hashes an unchanged input in about 36 ns. This is about the cost of `Object.freeze` on a bare object (~2x a bare object). `æ` hashes a shallow-fresh object with canonical children in about 286 ns. This is less than the deep-equal check that it replaces (~804 ns) and less than the creation of the fresh deep tree (~756 ns). The slow path is a deep tree of fully fresh objects: about 2,653 ns, which is about 3.5x the creation of the tree. To make it faster, pass the last result as `previous`, or make the structure use canonical children again (build bottom-up, or spread an object that is already canonical).
+For a fresh but equal tree, passing the last result as `previous` cut the median time from 2,924 ns to 1,819 ns. Reusing the canonical children brought the time down to 329 ns. These timings exclude input creation.
 
-One memory note: a canonical value stays alive at least as long as any input instance it was derived from — dropping all references to both frees it automatically.
+Run `bun run benchmark.memory.ts` to measure live heap use. With 100,000 flat records (`{ id }`), the heap grew by **356 bytes per record**, down from 404 bytes on commit `64eebf6`. This includes the cache and the results array. The benchmark keeps both inputs and results alive.
 
-The hash table uses about 6.1 KB of live heap for each cold record. The version before the hash table used about 41.1 KB. Both numbers are for the same 4000 records.
+An earlier benchmark with 4,000 nested records measured 6.1 KB per record with the hash table and 41.1 KB before the switch to the hash table. The flat record benchmark uses a different workload.
+
+A canonical value stays alive while any input mapped to it is reachable. Once you release the inputs and the result, the runtime can collect the value.
 
 ## Packages
 
