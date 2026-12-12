@@ -95,26 +95,43 @@ Run `bun run benchmark.honest.ts` to measure time. Each row shows the median of 
 
 | Scenario | Time | Operations per second | Slowdown |
 | --- | ---: | ---: | ---: |
-| Array spread `[...arr]` | 17.3 ns | 57,803,000 | 1.0× |
-| Object spread `{ ...obj }` | 18.0 ns | 55,556,000 | 1.0× |
-| `æ` canonical result | 36.7 ns | 27,248,000 | 2.0× |
-| `æ` same input instance | 37.1 ns | 26,954,000 | 2.1× |
-| `Object.freeze` on a prepared copy | 38.1 ns | 26,247,000 | 2.1× |
-| `æ` cold miss, flat record `{ id }` | 180.4 ns | 5,543,000 | 10.0× |
-| `æ` shallow copy with canonical children | 328.9 ns | 3,040,000 | 18.3× |
-| Build a fresh tree | 759.9 ns | 1,316,000 | 42.2× |
-| `dequal` deep equality check | 769.7 ns | 1,299,000 | 42.8× |
-| Custom deep equality check | 819.1 ns | 1,221,000 | 45.5× |
-| `æ` fresh equal tree with `previous` | 1,819.4 ns | 550,000 | 101.1× |
-| `æ` fresh tree with a changed `id` and `previous` | 2,240.4 ns | 446,000 | 124.5× |
-| `JSON.stringify` | 2,382.4 ns | 420,000 | 132.4× |
-| `æ` fresh equal tree | 2,923.9 ns | 342,000 | 162.4× |
-| `æ` cold miss, nested record | 3,469.7 ns | 288,000 | 192.8× |
-| `structuredClone` | 5,461.4 ns | 183,000 | 303.4× |
+| Array spread `[...arr]` | 17.2 ns | 58,140,000 | 1.0× |
+| Object spread `{ ...obj }` | 17.3 ns | 57,803,000 | 1.0× |
+| `æ` canonical result | 32.6 ns | 30,675,000 | 1.9× |
+| `æ` same input instance | 35.4 ns | 28,249,000 | 2.0× |
+| `Object.freeze` on a prepared copy | 37.9 ns | 26,385,000 | 2.2× |
+| `æ` cold miss, flat record `{ id }` | 172.6 ns | 5,794,000 | 10.0× |
+| `æ` shallow copy with canonical children | 298.6 ns | 3,349,000 | 17.3× |
+| Build a fresh tree | 740.2 ns | 1,351,000 | 42.8× |
+| `dequal` deep equality check | 742.7 ns | 1,346,000 | 42.9× |
+| Custom deep equality check | 813.0 ns | 1,230,000 | 47.0× |
+| `æ` fresh equal tree with `previous` | 1,688.4 ns | 592,000 | 97.6× |
+| `æ` fresh tree with a changed `id` and `previous` | 2,059.6 ns | 486,000 | 119.1× |
+| `JSON.stringify` | 2,238.0 ns | 447,000 | 129.4× |
+| `æ` fresh equal tree | 2,740.6 ns | 365,000 | 158.4× |
+| `æ` cold miss, nested record | 3,282.3 ns | 305,000 | 189.7× |
+| `structuredClone` | 5,377.5 ns | 186,000 | 310.8× |
 
-For a fresh but equal tree, passing the last result as `previous` cut the median time from 2,924 ns to 1,819 ns. Reusing the canonical children brought the time down to 329 ns. These timings exclude input creation.
+For a fresh but equal tree, passing the last result as `previous` cut the median time from 2,741 ns to 1,688 ns. Reusing the canonical children brought the time down to 299 ns. These timings exclude input creation.
 
-Run `bun run benchmark.memory.ts` to measure live heap use. With 100,000 flat records (`{ id }`), the heap grew by **356 bytes per record**, down from 404 bytes on commit `64eebf6`. This includes the cache and the results array. The benchmark keeps both inputs and results alive.
+### Long strings
+
+Run `bun run benchmark.strings.ts` to compare records with different IDs and 16,384-character strings. The table shows median times per record across three runs on Bun 1.3.13. Each run used 512 records per pass, four warmup passes and 11 timed passes.
+
+| String values | Before (commit `d4ebb92`) | Now |
+| --- | ---: | ---: |
+| One shared string | 4,675 ns | 260 ns |
+| 32 strings in rotation | 4,762 ns | 2,061 ns |
+| Equal strings built separately | 5,120 ns | 4,691 ns |
+| Distinct strings | 5,110 ns | 5,156 ns |
+
+For string values of at least 4,096 UTF-16 code units, each instance can reuse up to 64 hashes. It checks the full string before reuse. Garbage collection can clear the cache between calls.
+
+### Memory
+
+Run `bun run benchmark.memory.ts` to measure live heap use. With 100,000 flat records (`{ id }`), the heap grew by **356 bytes per record**. This includes the cache and the results array. The benchmark keeps both inputs and results alive.
+
+After `destroy()` and garbage collection, the heap increase fell to **73 bytes per record**, down from 188 bytes on commit `d4ebb92`. Callers can keep the results while the runtime releases the old cleanup records.
 
 An earlier benchmark with 4,000 nested records measured 6.1 KB per record with the hash table and 41.1 KB before the switch to the hash table. The flat record benchmark uses a different workload.
 

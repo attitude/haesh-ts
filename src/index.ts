@@ -238,13 +238,15 @@ export function createHaesh<Leaf extends object = Function>(
 	let sortBase = 0;
 	let walking = false;
 
-	const registry = new FinalizationRegistry<NodeEntry | NodeEntry[]>(function finalize(held) {
+	let registry = new FinalizationRegistry(finalize);
+
+	function finalize(held: NodeEntry | NodeEntry[]): void {
 		if (!IS_ARRAY(held)) {
 			settle(held);
 			return;
 		}
 		for (const entry of held) settle(entry);
-	});
+	}
 
 	function settle(entry: NodeEntry): void {
 		if (entry.epoch !== epoch) return;
@@ -490,6 +492,34 @@ export function createHaesh<Leaf extends object = Function>(
 		return entry.id;
 	}
 
+	interface StringHash {
+		tag: number;
+		value: string;
+		hash: number;
+	}
+
+	let stringHashes: WeakRef<StringHash[]> | undefined;
+
+	function hashLongString(value: string): number {
+		let cache = stringHashes?.deref();
+		if (!cache) {
+			cache = [];
+			stringHashes = new WeakRef(cache);
+		}
+		const length = value.length;
+		let tag = length;
+		for (let i = 0; i < 8; i++) {
+			tag = mix(tag, value.charCodeAt(i) | (value.charCodeAt(length - i - 1) << 16));
+			tag = mix(tag, value.charCodeAt((length >>> 1) - 4 + i));
+		}
+		const slot = tag & 63;
+		const known = cache[slot];
+		if (known?.tag === tag && known.value === value) return known.hash;
+		const hash = hashString(value, seed);
+		cache[slot] = { tag, value, hash };
+		return hash;
+	}
+
 	function hashOf(value: unknown): number {
 		switch (typeof value) {
 			case "object": {
@@ -508,7 +538,7 @@ export function createHaesh<Leaf extends object = Function>(
 			}
 			case "string":
 				canonical = value;
-				return hashString(value, seed);
+				return value.length < 4096 ? hashString(value, seed) : hashLongString(value);
 			case "number":
 				canonical = value;
 				return hashNumber(value, seed);
@@ -678,7 +708,9 @@ export function createHaesh<Leaf extends object = Function>(
 		if (walking) {
 			throw new TypeError("haesh cannot be destroyed while it hashes a value, from a leaf hook or a getter");
 		}
+		stringHashes = undefined;
 		epoch++;
+		registry = new FinalizationRegistry(finalize);
 		table = new Map();
 		nodeEntries = new WeakMap();
 		identityIds = new WeakMap();
