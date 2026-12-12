@@ -90,7 +90,7 @@ function mix(hash: number, value: number): number {
 	return hash ^ (hash >>> 16);
 }
 
-function hashString(value: string, seed: number): number {
+function computeStringHash(value: string, seed: number): number {
 	const length = value.length;
 	let hash = seed ^ length;
 	let i = 1;
@@ -409,7 +409,7 @@ export function createHaesh<Leaf extends object = Function>(
 		let hash = mix(SEED_OBJECT ^ seed, length);
 		for (let i = 0; i < length; i++) {
 			const key = keys[i];
-			hash = mix(hash, hashString(key, seed));
+			hash = mix(hash, hashString(key));
 			hash = mix(hash, hashOf(value[key]));
 			valueStack[stackTop++] = canonical;
 		}
@@ -490,6 +490,35 @@ export function createHaesh<Leaf extends object = Function>(
 		return entry.id;
 	}
 
+	interface StringHash {
+		tag: number;
+		value: string;
+		hash: number;
+	}
+
+	let stringHashes: WeakRef<StringHash[]> | undefined;
+
+	function hashString(value: string): number {
+		if (value.length < 1024) return computeStringHash(value, seed);
+		let cache = stringHashes?.deref();
+		if (!cache) {
+			cache = [];
+			stringHashes = new WeakRef(cache);
+		}
+		const length = value.length;
+		let tag = length;
+		for (let i = 0; i < 8; i++) {
+			tag = mix(tag, value.charCodeAt(i) | (value.charCodeAt(length - i - 1) << 16));
+			tag = mix(tag, value.charCodeAt((length >>> 1) - 4 + i));
+		}
+		const slot = tag & 63;
+		const known = cache[slot];
+		if (known?.tag === tag && known.value === value) return known.hash;
+		const hash = computeStringHash(value, seed);
+		cache[slot] = { tag, value, hash };
+		return hash;
+	}
+
 	function hashOf(value: unknown): number {
 		switch (typeof value) {
 			case "object": {
@@ -508,7 +537,7 @@ export function createHaesh<Leaf extends object = Function>(
 			}
 			case "string":
 				canonical = value;
-				return hashString(value, seed);
+				return hashString(value);
 			case "number":
 				canonical = value;
 				return hashNumber(value, seed);
@@ -520,7 +549,7 @@ export function createHaesh<Leaf extends object = Function>(
 				return HASH_UNDEFINED;
 			case "bigint":
 				canonical = value;
-				return hashString(value.toString(), seed) ^ BIGINT_TAG;
+				return hashString(value.toString()) ^ BIGINT_TAG;
 			case "function":
 				return hashOfLeaf(value);
 			default:
@@ -678,6 +707,7 @@ export function createHaesh<Leaf extends object = Function>(
 		if (walking) {
 			throw new TypeError("haesh cannot be destroyed while it hashes a value, from a leaf hook or a getter");
 		}
+		stringHashes = undefined;
 		epoch++;
 		table = new Map();
 		nodeEntries = new WeakMap();

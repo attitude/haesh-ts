@@ -394,6 +394,16 @@ test("a number crafted against a node id does not collide in records", () => {
 	expect(longestChain(state!)).toBeLessThanOrEqual(8);
 });
 
+test("long strings with the same prefix, middle and suffix keep distinct hashes", () => {
+	let state: State | undefined;
+	const [æ] = createHaesh({ ref: (s) => (state = s) });
+	const inputs = Array.from({ length: 256 }, (_, i) => "x".repeat(256) + String(i).padEnd(1024, "y"));
+	const nodes = inputs.map((text) => æ({ text }));
+	expect(new Set(nodes).size).toBe(inputs.length);
+	expect(longestChain(state!)).toBeLessThanOrEqual(8);
+	for (const [i, text] of inputs.entries()) expect(æ({ text })).toBe(nodes[i]);
+});
+
 test("a large set of distinct timestamps keeps the hash chains short", () => {
 	let state: State | undefined;
 	const [æ] = createHaesh({ ref: (s) => (state = s) });
