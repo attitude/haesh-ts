@@ -90,7 +90,7 @@ function mix(hash: number, value: number): number {
 	return hash ^ (hash >>> 16);
 }
 
-function computeStringHash(value: string, seed: number): number {
+function hashString(value: string, seed: number): number {
 	const length = value.length;
 	let hash = seed ^ length;
 	let i = 1;
@@ -411,7 +411,7 @@ export function createHaesh<Leaf extends object = Function>(
 		let hash = mix(SEED_OBJECT ^ seed, length);
 		for (let i = 0; i < length; i++) {
 			const key = keys[i];
-			hash = mix(hash, hashString(key));
+			hash = mix(hash, hashString(key, seed));
 			hash = mix(hash, hashOf(value[key]));
 			valueStack[stackTop++] = canonical;
 		}
@@ -500,8 +500,7 @@ export function createHaesh<Leaf extends object = Function>(
 
 	let stringHashes: WeakRef<StringHash[]> | undefined;
 
-	function hashString(value: string): number {
-		if (value.length < 4096) return computeStringHash(value, seed);
+	function hashLongString(value: string): number {
 		let cache = stringHashes?.deref();
 		if (!cache) {
 			cache = [];
@@ -516,7 +515,7 @@ export function createHaesh<Leaf extends object = Function>(
 		const slot = tag & 63;
 		const known = cache[slot];
 		if (known?.tag === tag && known.value === value) return known.hash;
-		const hash = computeStringHash(value, seed);
+		const hash = hashString(value, seed);
 		cache[slot] = { tag, value, hash };
 		return hash;
 	}
@@ -539,7 +538,7 @@ export function createHaesh<Leaf extends object = Function>(
 			}
 			case "string":
 				canonical = value;
-				return hashString(value);
+				return value.length < 4096 ? hashString(value, seed) : hashLongString(value);
 			case "number":
 				canonical = value;
 				return hashNumber(value, seed);
@@ -551,7 +550,7 @@ export function createHaesh<Leaf extends object = Function>(
 				return HASH_UNDEFINED;
 			case "bigint":
 				canonical = value;
-				return hashString(value.toString()) ^ BIGINT_TAG;
+				return hashString(value.toString(), seed) ^ BIGINT_TAG;
 			case "function":
 				return hashOfLeaf(value);
 			default:
