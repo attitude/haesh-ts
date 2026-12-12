@@ -95,24 +95,43 @@ Run `bun run benchmark.honest.ts` to measure time. Each row shows the median of 
 
 | Scenario | Time | Operations per second | Slowdown |
 | --- | ---: | ---: | ---: |
-| Array spread `[...arr]` | 17.2 ns | 58,140,000 | 1.0× |
-| Object spread `{ ...obj }` | 17.3 ns | 57,803,000 | 1.0× |
-| `æ` canonical result | 32.6 ns | 30,675,000 | 1.9× |
-| `æ` same input instance | 35.4 ns | 28,249,000 | 2.0× |
-| `Object.freeze` on a prepared copy | 37.9 ns | 26,385,000 | 2.2× |
-| `æ` cold miss, flat record `{ id }` | 172.6 ns | 5,794,000 | 10.0× |
-| `æ` shallow copy with canonical children | 298.6 ns | 3,349,000 | 17.3× |
-| Build a fresh tree | 740.2 ns | 1,351,000 | 42.8× |
-| `dequal` deep equality check | 742.7 ns | 1,346,000 | 42.9× |
-| Custom deep equality check | 813.0 ns | 1,230,000 | 47.0× |
-| `æ` fresh equal tree with `previous` | 1,688.4 ns | 592,000 | 97.6× |
-| `æ` fresh tree with a changed `id` and `previous` | 2,059.6 ns | 486,000 | 119.1× |
-| `JSON.stringify` | 2,238.0 ns | 447,000 | 129.4× |
-| `æ` fresh equal tree | 2,740.6 ns | 365,000 | 158.4× |
-| `æ` cold miss, nested record | 3,282.3 ns | 305,000 | 189.7× |
-| `structuredClone` | 5,377.5 ns | 186,000 | 310.8× |
+| Object spread `{ ...obj }` | 17.2 ns | 58,140,000 | 1.0× |
+| Array spread `[...arr]` | 17.6 ns | 56,818,000 | 1.0× |
+| `æ` canonical result | 32.9 ns | 30,395,000 | 1.9× |
+| `æ` same input instance | 35.2 ns | 28,409,000 | 2.0× |
+| `Object.freeze` on a prepared copy | 38.2 ns | 26,178,000 | 2.2× |
+| `æ` cold miss, flat record `{ id }` | 171.5 ns | 5,831,000 | 10.0× |
+| `æ` shallow copy with canonical children | 293.2 ns | 3,411,000 | 17.0× |
+| `dequal` deep equality check | 729.9 ns | 1,370,000 | 42.4× |
+| Build a fresh tree | 732.0 ns | 1,366,000 | 42.6× |
+| Custom deep equality check | 809.1 ns | 1,236,000 | 47.0× |
+| `æ` fresh equal tree with `previous` | 1,681.5 ns | 595,000 | 97.8× |
+| `æ` fresh tree with a changed `id` and `previous` | 2,054.9 ns | 487,000 | 119.5× |
+| `JSON.stringify` | 2,253.6 ns | 444,000 | 131.0× |
+| `æ` fresh equal tree | 2,640.0 ns | 379,000 | 153.5× |
+| `æ` cold miss, nested record | 3,276.6 ns | 305,000 | 190.5× |
+| `structuredClone` | 5,347.4 ns | 187,000 | 310.9× |
 
-For a fresh but equal tree, passing the last result as `previous` cut the median time from 2,741 ns to 1,688 ns. Reusing the canonical children brought the time down to 299 ns. These timings exclude input creation.
+For a fresh but equal tree, passing the last result as `previous` cut the median time from 2,640 ns to 1,682 ns. Reusing the canonical children brought the time down to 293 ns. These timings exclude input creation.
+
+### Arrays and records
+
+Run `bun benchmark.wide.ts` or `node benchmark.wide.ts` to measure fresh shallow copies. Each pass hashes 1,024 inputs and checks that every result matches the original reference. The table shows medians of three runs on Bun and nine runs on Node. Each run used 12 warmup passes and 19 timed passes.
+
+| Input | Bun 1.3.13 before | Bun now | Node 24.18 before | Node now |
+| --- | ---: | ---: | ---: | ---: |
+| 4 numbers | 100 ns | 92 ns | 153 ns | 145 ns |
+| 32 numbers | 317 ns | 309 ns | 335 ns | 298 ns |
+| 32 strings | 389 ns | 372 ns | 524 ns | 465 ns |
+| 32 alternating numbers and strings | 303 ns | 272 ns | 364 ns | 394 ns |
+| Record with 32 fields | 560 ns | 531 ns | 1,111 ns | 1,079 ns |
+| 256 numbers | 1,676 ns | 1,437 ns | 1,703 ns | 1,573 ns |
+| 256 strings | 2,247 ns | 2,198 ns | 2,873 ns | 2,897 ns |
+| 256 alternating numbers and strings | 1,996 ns | 1,841 ns | 2,296 ns | 2,230 ns |
+| Record with 256 fields | 13,857 ns | 13,457 ns | 10,945 ns | 10,797 ns |
+| 256 objects | 10,135 ns | 9,346 ns | 18,302 ns | 17,431 ns |
+
+The baseline is commit `534deb1`. The array of 256 objects reuses its child objects across passes.
 
 ### Long strings
 
@@ -120,10 +139,10 @@ Run `bun run benchmark.strings.ts` to compare records with different IDs and 16,
 
 | String values | Before (commit `d4ebb92`) | Now |
 | --- | ---: | ---: |
-| One shared string | 4,675 ns | 260 ns |
-| 32 strings in rotation | 4,762 ns | 2,061 ns |
-| Equal strings built separately | 5,120 ns | 4,691 ns |
-| Distinct strings | 5,110 ns | 5,156 ns |
+| One shared string | 4,675 ns | 233 ns |
+| 32 strings in rotation | 4,762 ns | 2,287 ns |
+| Equal strings built separately | 5,120 ns | 4,681 ns |
+| Distinct strings | 5,110 ns | 5,141 ns |
 
 For string values of at least 4,096 UTF-16 code units, each instance can reuse up to 64 hashes. It checks the full string before reuse. Garbage collection can clear the cache between calls.
 

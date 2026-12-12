@@ -82,12 +82,9 @@ class NodeEntry extends WeakRef<object> implements TableEntry {
 }
 
 function mix(hash: number, value: number): number {
-	let word = Math.imul(value, 0xcc9e2d51);
-	word = (word << 15) | (word >>> 17);
-	hash ^= Math.imul(word, 0x1b873593);
-	hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
-	hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
-	return hash ^ (hash >>> 16);
+	const word = Math.imul(value, 0xcc9e2d51);
+	hash ^= (word << 15) | (word >>> 17);
+	return Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
 }
 
 function hashString(value: string, seed: number): number {
@@ -521,6 +518,10 @@ export function createHaesh<Leaf extends object = Function>(
 	}
 
 	function hashOf(value: unknown): number {
+		if (typeof value === "number") {
+			canonical = value;
+			return hashNumber(value, seed);
+		}
 		switch (typeof value) {
 			case "object": {
 				if (value === null) {
@@ -539,9 +540,6 @@ export function createHaesh<Leaf extends object = Function>(
 			case "string":
 				canonical = value;
 				return value.length < 4096 ? hashString(value, seed) : hashLongString(value);
-			case "number":
-				canonical = value;
-				return hashNumber(value, seed);
 			case "boolean":
 				canonical = value;
 				return value ? HASH_TRUE : HASH_FALSE;
