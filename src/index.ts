@@ -238,13 +238,15 @@ export function createHaesh<Leaf extends object = Function>(
 	let sortBase = 0;
 	let walking = false;
 
-	const registry = new FinalizationRegistry<NodeEntry | NodeEntry[]>(function finalize(held) {
+	let registry = new FinalizationRegistry(finalize);
+
+	function finalize(held: NodeEntry | NodeEntry[]): void {
 		if (!IS_ARRAY(held)) {
 			settle(held);
 			return;
 		}
 		for (const entry of held) settle(entry);
-	});
+	}
 
 	function settle(entry: NodeEntry): void {
 		if (entry.epoch !== epoch) return;
@@ -709,6 +711,7 @@ export function createHaesh<Leaf extends object = Function>(
 		}
 		stringHashes = undefined;
 		epoch++;
+		registry = new FinalizationRegistry(finalize);
 		table = new Map();
 		nodeEntries = new WeakMap();
 		identityIds = new WeakMap();
