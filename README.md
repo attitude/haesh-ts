@@ -100,7 +100,7 @@ Run `bun run benchmark.honest.ts` to measure time. Each row shows the median of 
 | `æ` canonical result | 36.7 ns | 27,248,000 | 2.0× |
 | `æ` same input instance | 37.1 ns | 26,954,000 | 2.1× |
 | `Object.freeze` on a prepared copy | 38.1 ns | 26,247,000 | 2.1× |
-| `æ` first call with a flat record `{ id }` | 180.4 ns | 5,543,000 | 10.0× |
+| `æ` cold miss, flat record `{ id }` | 180.4 ns | 5,543,000 | 10.0× |
 | `æ` shallow copy with canonical children | 328.9 ns | 3,040,000 | 18.3× |
 | Build a fresh tree | 759.9 ns | 1,316,000 | 42.2× |
 | `dequal` deep equality check | 769.7 ns | 1,299,000 | 42.8× |
@@ -109,7 +109,7 @@ Run `bun run benchmark.honest.ts` to measure time. Each row shows the median of 
 | `æ` fresh tree with a changed `id` and `previous` | 2,240.4 ns | 446,000 | 124.5× |
 | `JSON.stringify` | 2,382.4 ns | 420,000 | 132.4× |
 | `æ` fresh equal tree | 2,923.9 ns | 342,000 | 162.4× |
-| `æ` first call with a nested record | 3,469.7 ns | 288,000 | 192.8× |
+| `æ` cold miss, nested record | 3,469.7 ns | 288,000 | 192.8× |
 | `structuredClone` | 5,461.4 ns | 183,000 | 303.4× |
 
 For a fresh but equal tree, passing the last result as `previous` cut the median time from 2,924 ns to 1,819 ns. Reusing the canonical children brought the time down to 329 ns. These timings exclude input creation.
