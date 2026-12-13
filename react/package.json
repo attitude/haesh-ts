@@ -1,6 +1,6 @@
 {
 	"name": "haesh-react",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"license": "MIT",
 	"description": "Bundler-agnostic haesh React runtime: canonicalizing JSX runtimes, memo comparator, hooks, react shim",
 	"type": "module",
