@@ -145,7 +145,7 @@ Run `bun run benchmark.strings.ts` to compare records with different IDs and 16,
 | Distinct strings | 5,009 ns | 5,081 ns |
 | Distinct strings with the same sampled characters | 4,984 ns | 9,186 ns |
 
-For string values of at least 4,096 UTF-16 code units, each instance can reuse up to 64 hashes. It checks the full string before reuse. The cache samples 24 characters and the length. Distinct strings that share these samples replace each other in one slot, so each call compares and hashes the full string. Garbage collection can clear the cache between calls.
+For string values of at least 4,096 UTF-16 code units, each instance can reuse up to 64 hashes. It checks the full string before reuse. The cache samples 24 characters and the length. Distinct strings that share these samples replace each other in one slot, so each call compares and hashes the full string. Garbage collection can clear the cache between calls. The sampled characters are the first 8, the last 8 and the 8 middle ones (from index floor(length / 2) - 4); about 1 pair in 64 of strings of one length that differ in one sampled character also share a slot.
 
 ### Memory
 
