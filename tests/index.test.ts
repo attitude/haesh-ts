@@ -74,10 +74,30 @@ test("mixed arrays preserve order and read each getter once", () => {
 	expect(result).not.toBe(æ([0, 0, NaN, 1.5, 3, { id: 2 }]));
 });
 
-test("sortArrays opt-in: unordered multiset", () => {
-	const [æ] = createHaesh({ sortArrays: true });
-	expect(æ([1, 2, 3])).toBe(æ([3, 2, 1]));
-	expect(æ([1, 2, 3])).not.toBe(æ([1, 2, 4]));
+test("unordered marks an array as a multiset", () => {
+	const [æ, , unordered] = createHaesh();
+	const input = [1, 2, 3];
+	expect(unordered(input)).toBe(input);
+	expect(æ(input)).toBe(æ(unordered([3, 2, 1])));
+	expect(æ(input)).toEqual([1, 2, 3]);
+	expect(æ(input)).not.toBe(æ(unordered([1, 2, 4])));
+	expect(æ(input)).not.toBe(æ([1, 2, 3]));
+	expect(æ(unordered([]))).not.toBe(æ([]));
+	expect(æ(unordered([[1, 2]]))).toBe(æ(unordered([[1, 2]])));
+	expect(æ(unordered([[1, 2]]))).not.toBe(æ(unordered([[2, 1]])));
+
+	const [other] = createHaesh();
+	expect(other(unordered([1, 2]))).not.toBe(other([2, 1]));
+	expect(other(unordered([1, 2]))).toBe(other([1, 2]));
+
+	const tuple = æ([1, 2]);
+	const parent = æ({ a: [1, 2], b: 1 });
+	expect(() => unordered(tuple)).toThrow(TypeError);
+	expect(() => unordered(parent.a)).toThrow(TypeError);
+	expect(æ(tuple)).toBe(tuple);
+	expect(æ({ a: [1, 2], b: 2 }, parent)).toBe(æ({ a: [1, 2], b: 2 }));
+	expect(æ(unordered([...tuple]))).toBe(æ(unordered([2, 1])));
+	expect(unordered(other([3, 4]))).toEqual([3, 4]);
 });
 
 test("freeze is opt-in", () => {
@@ -564,7 +584,7 @@ test("previous: by-value leaves go through the leaf hook", () => {
 	expect(moved.valueOf()).toBe(0);
 });
 
-test("previous: freeze and sortArrays keep their guarantees", () => {
+test("previous: freeze and unordered keep their guarantees", () => {
 	const [frozen] = createHaesh({ freeze: true });
 	const previous = frozen({ a: [1, { b: 2 }] });
 	const next = frozen({ a: [1, { b: 3 }] }, previous);
@@ -572,11 +592,13 @@ test("previous: freeze and sortArrays keep their guarantees", () => {
 	expect(Object.isFrozen(next.a)).toBe(true);
 	expect(frozen({ a: [1, { b: 2 }] }, previous)).toBe(previous);
 
-	const [sorted] = createHaesh({ sortArrays: true });
-	const set = sorted([1, 2, 3]);
-	expect(sorted([3, 2, 1], set)).toBe(set);
-	expect(sorted([1, 2, 3], set)).toBe(set);
-	expect(sorted([3, 2, 4], set)).toBe(sorted([4, 3, 2]));
+	const [sorted, , unordered] = createHaesh();
+	const set = sorted(unordered([1, 2, 3]));
+	expect(sorted(unordered([3, 2, 1]), set)).toBe(set);
+	expect(sorted(unordered([1, 2, 3]), set)).toBe(set);
+	expect(sorted(unordered([3, 2, 4]), set)).toBe(sorted(unordered([4, 3, 2])));
+	expect(sorted([1, 2, 3], set)).toBe(sorted([1, 2, 3]));
+	expect(sorted([1, 2, 3], set)).not.toBe(set);
 });
 
 test("previous: a throw leaves no state behind and a getter cannot re-enter", () => {
@@ -657,25 +679,25 @@ test("previous: a getter that mutates previous does not change the result", () =
 	expect(item).toBe(æ([1, 2]));
 });
 
-test("previous: sortArrays results do not depend on the hint", () => {
-	const [æ] = createHaesh({ sortArrays: true, freeze: true });
-	const zeros = æ([0, -0]);
-	expect(æ([-0, 0], zeros)).toBe(zeros);
-	expect(æ([-0, 0])).toBe(zeros);
-	const three = æ([-0, 0, 1]);
-	expect(æ([0, -0, 1], three)).toBe(three);
-	const set = æ([1, 2, 3]);
-	expect(æ([3, 1, 2], set)).toBe(set);
-	expect(æ([4, 2, 1], set)).toBe(æ([1, 2, 4]));
-	expect(æ([1, 2, 3, 4], set)).toBe(æ([4, 3, 2, 1]));
-	const nested = æ({ x: [[1, 2], [3, NaN]] });
-	expect(æ({ x: [[NaN, 3], [2, 1]] }, nested)).toBe(nested);
-	const records = æ([{ a: [2, 1] }, { b: 1 }]);
-	expect(æ([{ b: 1 }, { a: [1, 2] }], records)).toBe(records);
-	expect(æ([1, 1, 2], æ([1, 2, 2]))).toBe(æ([2, 1, 1]));
-	expect(æ([1, 1, 2])).not.toBe(æ([1, 2, 2]));
-	expect(æ([1, 2], æ({ 0: 1, 1: 2 }))).toBe(æ([2, 1]));
-	expect(æ({ 0: 1, 1: 2 }, æ([1, 2])) as unknown).not.toBe(æ([1, 2]));
+test("previous: unordered results do not depend on the hint", () => {
+	const [æ, , u] = createHaesh({ freeze: true });
+	const zeros = æ(u([0, -0]));
+	expect(æ(u([-0, 0]), zeros)).toBe(zeros);
+	expect(æ(u([-0, 0]))).toBe(zeros);
+	const three = æ(u([-0, 0, 1]));
+	expect(æ(u([0, -0, 1]), three)).toBe(three);
+	const set = æ(u([1, 2, 3]));
+	expect(æ(u([3, 1, 2]), set)).toBe(set);
+	expect(æ(u([4, 2, 1]), set)).toBe(æ(u([1, 2, 4])));
+	expect(æ(u([1, 2, 3, 4]), set)).toBe(æ(u([4, 3, 2, 1])));
+	const nested = æ({ x: u([u([1, 2]), u([3, NaN])]) });
+	expect(æ({ x: u([u([NaN, 3]), u([2, 1])]) }, nested)).toBe(nested);
+	const records = æ(u([{ a: u([2, 1]) }, { b: 1 }]));
+	expect(æ(u([{ b: 1 }, { a: u([1, 2]) }]), records)).toBe(records);
+	expect(æ(u([1, 1, 2]), æ(u([1, 2, 2])))).toBe(æ(u([2, 1, 1])));
+	expect(æ(u([1, 1, 2]))).not.toBe(æ(u([1, 2, 2])));
+	expect(æ(u([1, 2]), æ({ 0: 1, 1: 2 }))).toBe(æ(u([2, 1])));
+	expect(æ({ 0: 1, 1: 2 }, æ(u([1, 2]))) as unknown).not.toBe(æ(u([1, 2])));
 
 	const pool: unknown[] = [0, -0, NaN, 1, "1", 1n, null, undefined, true, [1, 0], { k: [-0, 0] }];
 	let random = 7;
@@ -689,7 +711,7 @@ test("previous: sortArrays results do not depend on the hint", () => {
 			.map(([, item]) => item);
 	for (let round = 0; round < 300; round++) {
 		const items = shuffled(pool).slice(0, 1 + (round % pool.length));
-		const hint = æ(shuffled(items) as ObjectValue[]);
-		expect(æ(shuffled(items) as ObjectValue[], hint)).toBe(æ(items.slice() as ObjectValue[]));
+		const hint = æ(u(shuffled(items) as ObjectValue[]));
+		expect(æ(u(shuffled(items) as ObjectValue[]), hint)).toBe(æ(u(items.slice() as ObjectValue[])));
 	}
 });

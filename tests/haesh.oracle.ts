@@ -5,9 +5,10 @@ returns across hashes, drops, garbage collection and `destroy()`. It owns
 `src/index.ts#createHaesh`.
 
 ```ts
-const [æ, destroy] = createHaesh({ sortArrays, freeze, ref })
+const [æ, destroy, unordered] = createHaesh({ freeze, ref })
 æ({ a: 1, b: 2 }) === æ({ b: 2, a: 1 }) // → true while the first result is held, also when both come after destroy()
-æ([1, 2]) !== æ([2, 1]) // → true; under sortArrays the same instance, in the order first seen
+æ([1, 2]) !== æ([2, 1]) // → true
+æ(unordered([1, 2])) === æ(unordered([2, 1])) // → true, in the order first seen; æ(unordered([1])) !== æ([1])
 Object.isFrozen(æ({ a: [1] }).a) // → true when freeze is true, false otherwise
 æ(null) === null; æ(new Date()) // → null passes through; TypeError
 æ({ a: [1] }) // → a value equal to { a: [1] }, and æ(æ(d)) === æ(d)
@@ -57,14 +58,14 @@ value equals its data, and æ(æ(d)) === æ(d). Nested values are shared:
 æ(d)[k] === æ(d[k]). No throw on records, tuples, strings, numbers, bigints,
 booleans, null and undefined, and no cleanup callback throws asynchronously;
 æ throws a TypeError when it is called during a walk, from a leaf hook or a
-getter (README.md:74). No reference from before destroy(): for every
+getter (README.md:72). No reference from before destroy(): for every
 reference c returned before the last destroy(), no later æ call returns c,
 not even æ(c). Structural equality is: records by own key set
-in any order, tuples by position, and under sortArrays tuples as multisets
-(README "Treat arrays as unordered multisets"). So under sortArrays the
-canonical array keeps the order it was first seen in: the equality law
-compares it as a multiset, and the sharing law for a tuple parent asks only
-that æ(d[k]) is one of the canonical elements. A broken identity law shows
+in any order, tuples by position, and arrays marked by unordered as
+multisets (decision by Martin Adamko (GitHub attitude), 2026-12-13). So the
+canonical unordered array keeps the order it was first seen in: the equality
+law compares it as a multiset, and the sharing law for an unordered parent
+asks only that æ(d[k]) is one of the canonical elements. A broken identity law shows
 as a memoized component that renders again, or as two values that look
 different being treated as one.
 
@@ -76,15 +77,11 @@ only in which function instance they hold get different references
 (README.md:11); its histories hash closures of one factory, so they
 share one source text. Input validation: a top-level null or undefined comes
 back as is, and any other top-level input that is not a record or a tuple
-throws a TypeError (README.md:74), also when a leaf hook keys every object
-(README.md:50); a null-prototype object is a record. ref state: once the caller has dropped every result and input and they are
+throws a TypeError (README.md:72), also when a leaf hook keys every object
+(README.md:48); a null-prototype object is a record. ref state: once the caller has dropped every result and input and they are
 collected, the state that `ref` exposes holds no entries (README.md:12,
-43-44, 78); the driver drains each history and counts them. sortArrays
-order: under sortArrays two tuples with the same members are one instance,
-in the order first seen, nested occurrences included; without it a
-reordered tuple is a different instance (README.md:40); its histories hold
-every result, so first seen is never forgotten, and mix every primitive kind
-with nested tuples. ref state also holds for the leaf hook histories below,
+41-42, 76); the driver drains each history and counts them. ref state also
+holds for the leaf hook histories below,
 whose by-value hook keys must leave leaf_key_Map.
 
 The law L12, leaf hook, approved by Martin Adamko (GitHub attitude),
@@ -115,7 +112,7 @@ differ in one leaf of one kind (a string of at least 4,096 characters, a
 number, a shorter string, one character of a string of 32 to 160 characters,
 a bigint, a record key name, a function, or an object the leaf hook keys by
 value) or in the 8 booleans of a tuple, the longest chain in the node_table
-that `ref` exposes is at most 2 (README.md:14, 43). Hash values are not a
+that `ref` exposes is at most 2 (README.md:13, 41). Hash values are not a
 contract (decision by Martin Adamko, 2026-12-13): the law judges chain
 lengths, never a hash. The bound holds only for such values by the
 maintainer's decision of 2026-12-10 that the seed is the guard: the random
@@ -142,10 +139,10 @@ in one character, collects garbage, and hashes that record again.
 Long-string reuse, approved by Martin Adamko, 2026-12-13: a string s of at
 least 4,096 characters hashed again, with no gc, collect or destroy() step and
 no other long string between, makes at most 24 charCodeAt calls on s, so it
-does not hash s again (README.md:148). The destroy() exclusion was decided by
+does not hash s again (README.md:167). The destroy() exclusion was decided by
 the architect on 2026-12-13 under Martin Adamko's written standing authority
 of that date to improve and update the oracles, on the basis of his decision
-that destroy() frees memory; the cache is cleared at src/index.ts:709. The
+that destroy() frees memory; the cache is cleared at src/index.ts:741. The
 driver counts String.prototype.charCodeAt calls on strings equal to s, also
 when s is built again as a separate string. Slot sharing, decided by the
 architect on 2026-12-13 under the same authority at Martin Adamko's request of
@@ -153,7 +150,7 @@ that date to acknowledge it and guard against a regression: for every 1,000
 generated pairs of strings of at least 4,096 characters, each pair of one
 length and differing in exactly one sampled character, hashed in turn under
 the same conditions, at most 5 percent of the pairs make more than 24
-charCodeAt calls in a hash step after the first two (README.md:148: the first
+charCodeAt calls in a hash step after the first two (README.md:167: the first
 8, the last 8 and the 8 middle characters are sampled, and about 1 pair in 64
 shares a slot). Two strings in one slot push each other out, so every step
 hashes the whole string; a cache that ignores a block of sampled characters
@@ -162,7 +159,9 @@ histories are seeds: the driver derives the pairs, fills every unsampled
 character with z, and counts calls as for reuse.
 ref state shape, decided by Martin Adamko (GitHub attitude) on 2026-12-13:
 the ref state is part of the contract, and `ref` receives one object with
-node_table, node_entry_Map, leaf_key_Map and input_node_Map (README.md:43).
+node_table, node_entry_Map, leaf_key_Map and input_node_Map (README.md:41).
+Every node_table key is a number, decided by Martin Adamko (GitHub attitude)
+on 2026-12-13; the driver also reads the keys after the last step.
 The law reads this as at least one call during createHaesh, judges the
 object from the latest call, and takes the kind of each field from the
 exported State type: node_table and leaf_key_Map are Maps, node_entry_Map and
@@ -174,9 +173,9 @@ Previous hint, approved as a law by Martin Adamko (GitHub attitude) on
 2026-12-13: for every hash of data v with a previous p, æ(v, p) === æ(v), and
 a p that is not a canonical result of the instance (a plain object, a result
 of another instance, a result from before destroy()) is ignored
-(README.md:81-82). When p is one, æ "returns each equal object or array from
+(README.md:79-80). When p is one, æ "returns each equal object or array from
 `previous` without a new hash" and hashes a changed part and its direct
-values again (README.md:80): the result is p when v equals p, each record or
+values again (README.md:78): the result is p when v equals p, each record or
 tuple of v equal to the one of p at its key is that one, and æ makes no
 charCodeAt call on a string that sits only in parts equal to p at the same
 position. Hash steps pass p as a held result, a part of one, a held result
@@ -185,8 +184,8 @@ plain copy of the data; the driver counts charCodeAt calls per string inside
 that call only, and calls æ(v′) without p right after.
 
 The model keys each datum by a tagged structural string, so undefined and a
-missing key differ, and 1, "1", 1n and true differ; an omitted sortArrays is
-false. It walks the plan, tracks which hash results the caller holds and the
+missing key differ, and 1, "1", 1n and true differ; a datum marked unordered
+keys its sorted parts under its own tag. It walks the plan, tracks which hash results the caller holds and the
 destroy() epoch each was returned in, and predicts for every hash which held
 results it must equal and which it must not. Histories hash data from a small
 pool so equal data and shared subtrees are common; they drop results,
@@ -195,8 +194,8 @@ a held input instance back to æ, and build some inputs around canonical
 children. A cycle hashes and drops a value, then collects it, with or without
 destroy(), and hashes equal data before and after its cleanup runs: a collect
 step calls gc() and goes on at once, so the table still holds the dead entry.
-Every hash rebuilds a fresh input with rotated key order (rotated arrays
-under sortArrays, and NaN with another bit pattern on odd orders), because
+Every hash rebuilds a fresh input with rotated key order (rotated unordered
+arrays, marked again, and NaN with another bit pattern on odd orders), because
 æ answers a seen input instance from a memo before the table lookup runs. The driver observes for each hash which held results it is
 === to, a copy of the canonical value, whether æ(c) === c, and whether each
 c[k] is æ(d[k]). A WeakMap from each returned reference to its first epoch
@@ -208,7 +207,7 @@ collected, so a pass shows that collection happened.
 
 Limits: functions as values are generated only in the function
 histories, and class instances only in the leaf hook histories, which never
-set sortArrays and never mutate a key. Keys named like
+mutate a key. Keys named like
 Object.prototype members and symbol keys are not generated; keys are plain
 letters. -0 is not generated. Inputs mutated after hashing are not covered.
 The result of æ(c) for a c from before destroy() is checked only for being a
@@ -223,9 +222,33 @@ re-hashed after gc records that a gc step ran, not that the WeakRef string
 hash cache was cleared. Slot sharing is bounded only as a share: which pairs
 share a slot is not predicted, because that would restate the slot function,
 so a defect that adds sharing for fewer than about 3 pairs in 100 passes.
-The work that previous saves is judged on strings, and with sortArrays off
-only: æ pairs tuple items with previous by position, so under sortArrays a
-reordered tuple equal to previous is hashed again.
+The work that previous saves is judged on strings, and only when neither v
+nor p holds an unordered array: æ pairs items with previous by position, so a
+reordered unordered array equal to previous is hashed again.
+
+Unordered arrays, approved as laws by Martin Adamko (GitHub attitude) on
+2026-12-13. createHaesh returns unordered as the third item, and each
+instance owns its marks. U1: for every array a and every reordering p of a,
+æ(unordered(a)) === æ(unordered(p)). U2: for every two arrays a, b that do
+not hold the same members the same number of times, æ(unordered(a)) !==
+æ(unordered(b)). U3: for every array a, æ(unordered(a)) !== æ([...a]), the
+empty array included. U4: for every array that is not a result of this instance,
+unordered(a) returns a itself and does not change it. U5: for every unmarked array the tuple laws hold, also
+inside a marked array; the mark is shallow. U6: for every marked input, the
+result keeps the order of the first equal input this instance saw. U7: the
+previous laws hold with marked arrays: æ(v, p) === æ(v), and the hint pairs
+items by position. U8: for every array marked only by instance A, instance B
+hashes it as a plain tuple. U9: for every array that is a result of this
+instance, unordered throws a TypeError and the instance state and later results
+do not change; the caller copies first. Their histories mark fresh arrays,
+a hashed input, results of a second instance, and results of this instance at
+the top or nested, then hash, nest and pass those results as previous; they
+nest tuples and unordered arrays in each other, and mix every primitive kind
+with records. Limits: a spread copy loses the mark;
+destroy() drops the marks made before it; an array marked after it was hashed
+is in the domain of U3, but its parent input, hashed before, keeps its memoized
+result. Six or more laws now share the createHaesh boundary,
+the design-grammar trigger.
 */
 import fc from "fast-check";
 import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
@@ -246,16 +269,18 @@ interface RecordShape {
 	entries: Array<[Key, Shape]>;
 }
 
+/** `unordered` passes the array through the instance's `unordered`, so it is a multiset. */
 interface TupleShape {
 	kind: "tuple";
 	items: Array<Shape>;
+	unordered?: true;
 }
 
 type Shape = Leaf | RecordShape | TupleShape;
 type TopShape = RecordShape | TupleShape;
 
 /**
- * The `previous` argument of a hash (README.md:78-82): none, a held result of
+ * The `previous` argument of a hash (README.md:76-80): none, a held result of
  * this epoch, a part of one, a held result from before the last destroy(), a
  * result of another instance, or a plain copy of the data.
  */
@@ -265,7 +290,7 @@ interface HashCommand {
 	kind: "hash";
 	item: number;
 	order: number;
-	/** Build the input around canonical children, the typical re-render (README.md:91). */
+	/** Build the input around canonical children, the typical re-render (README.md:89). */
 	shallow: boolean;
 	hint: HintKind;
 	/** Picks the held result that `hint` passes. */
@@ -335,8 +360,6 @@ type Command =
 	| CycleCommand;
 
 interface History {
-	/** undefined omits the option, so the default applies (README.md:40). */
-	sortArrays: boolean | undefined;
 	/** undefined omits the option, so the default applies (README.md:35-38). */
 	freeze: boolean | undefined;
 	pool: Array<TopShape>;
@@ -376,10 +399,14 @@ function recordOf(key: fc.Arbitrary<Key>, value: fc.Arbitrary<Shape>): fc.Arbitr
 }
 
 function tupleOf(value: fc.Arbitrary<Shape>): fc.Arbitrary<TupleShape> {
-	return fc.record({
-		kind: fc.constant("tuple" as const),
-		items: fc.array(value, { maxLength: 3 }),
-	});
+	return fc.record(
+		{
+			kind: fc.constant("tuple" as const),
+			items: fc.array(value, { maxLength: 3 }),
+			unordered: fc.constant(true as const),
+		},
+		{ requiredKeys: ["kind", "items"] },
+	);
 }
 
 const wideRecord: fc.Arbitrary<RecordShape> = fc.record({
@@ -441,7 +468,6 @@ const command: fc.Arbitrary<Command> = fc.oneof(
 
 function historiesOver(key: fc.Arbitrary<Key>): fc.Arbitrary<History> {
 	return fc.record({
-		sortArrays: fc.constantFrom(false, true, undefined),
 		freeze: fc.constantFrom(false, true, undefined),
 		pool: fc.array(topOf(key), { minLength: 1, maxLength: 4 }),
 		commands: fc.array(command, { maxLength: 8 }),
@@ -514,7 +540,6 @@ interface InvalidStep {
 type Step = InvalidStep | HashStep | DropStep | GcCommand | CollectCommand | DestroyCommand | RehashStep | RepeatStep;
 
 interface Plan {
-	sortArrays: boolean | undefined;
 	freeze: boolean | undefined;
 	steps: Array<Step>;
 }
@@ -523,9 +548,26 @@ function isObject(value: unknown): value is DataRecord | DataTuple {
 	return typeof value === "object" && value !== null;
 }
 
+// The model's own mark: the data arrays that stand for an unordered array.
+// Production's mark is never read; the driver passes these through the
+// instance's unordered.
+const UNORDERED_DATA = new WeakSet<DataTuple>();
+
+function isUnorderedData(value: unknown): boolean {
+	return Array.isArray(value) && UNORDERED_DATA.has(value);
+}
+
+function holdsUnorderedData(value: unknown): boolean {
+	return isUnorderedData(value) || (isObject(value) && Object.values(value).some(holdsUnorderedData));
+}
+
 function dataOf(shape: Shape): Data {
 	if (typeof shape !== "object" || shape === null) return shape;
-	if (shape.kind === "tuple") return shape.items.map(dataOf);
+	if (shape.kind === "tuple") {
+		const items = shape.items.map(dataOf);
+		if (shape.unordered === true) UNORDERED_DATA.add(items);
+		return items;
+	}
 	const record: DataRecord = {};
 	for (const [name, value] of shape.entries) {
 		if (!Object.hasOwn(record, name)) record[name] = dataOf(value);
@@ -631,30 +673,55 @@ function resolve(history: History): Plan {
 	for (const { data, order } of held.filter((result) => result.epoch === epoch)) {
 		steps.push({ kind: "hash", data, order: order + 1, shallow: false, hint: { kind: "none" } });
 	}
-	return { sortArrays: history.sortArrays, freeze: history.freeze, steps };
+	return { freeze: history.freeze, steps };
 }
 
 // ---------------------------------------------------------------- model
 
 // Structural identity, independent of the table: a tagged string per datum.
-// Records sort their keys; tuples keep their order, or sort their parts under
-// sortArrays, which makes them multisets.
-function structuralKey(value: unknown, sortArrays: boolean): string {
+// Records sort their keys; tuples keep their order; an unordered array sorts
+// its parts, which makes it a multiset, and its tag differs from a tuple's.
+function structuralKey(value: unknown): string {
 	if (Array.isArray(value)) {
-		const parts = value.map((item) => structuralKey(item, sortArrays));
-		if (sortArrays) parts.sort();
-		return `tuple[${parts.join(",")}]`;
+		const parts = value.map(structuralKey);
+		return isUnorderedData(value) ? `unordered[${parts.sort().join(",")}]` : `tuple[${parts.join(",")}]`;
 	}
 	if (value === null) return "null";
 	if (typeof value === "object") {
 		const record = value as Record<string, unknown>;
 		const parts = Object.keys(record)
 			.sort()
-			.map((name) => `${JSON.stringify(name)}:${structuralKey(record[name], sortArrays)}`);
+			.map((name) => `${JSON.stringify(name)}:${structuralKey(record[name])}`);
 		return `record{${parts.join(",")}}`;
 	}
 	if (typeof value === "string") return `string:${JSON.stringify(value)}`;
 	return `${typeof value}:${String(value)}`;
+}
+
+// A canonical value carries no mark the driver can copy, so it is compared
+// with its data: an unordered array of the data matches the items in any
+// order, everything else by position and key.
+function matchesData(actual: unknown, data: Data): boolean {
+	if (Array.isArray(data)) {
+		if (!Array.isArray(actual) || actual.length !== data.length) return false;
+		if (isUnorderedData(data)) return matchesInAnyOrder(actual, data);
+		return data.every((item, index) => matchesData(actual[index], item));
+	}
+	if (!isObject(data)) return structuralKey(actual) === structuralKey(data);
+	if (!isObject(actual) || Array.isArray(actual)) return false;
+	const names = Object.keys(data).sort();
+	const record = actual as Record<string, unknown>;
+	return (
+		Object.keys(record).sort().join("\0") === names.join("\0") && names.every((name) => matchesData(record[name], data[name]))
+	);
+}
+
+function matchesInAnyOrder(actual: ReadonlyArray<unknown>, data: ReadonlyArray<Data>): boolean {
+	if (actual.length === 0) return data.length === 0;
+	const [first, ...rest] = actual;
+	return data.some(
+		(item, index) => matchesData(first, item) && matchesInAnyOrder(rest, [...data.slice(0, index), ...data.slice(index + 1)]),
+	);
 }
 
 interface Peer {
@@ -664,7 +731,8 @@ interface Peer {
 
 interface NestedExpectation {
 	key: string;
-	parentIsTuple: boolean;
+	/** The parent is an unordered array, whose canonical order is the one first seen. */
+	inAnyOrder: boolean;
 }
 
 interface HashExpectation {
@@ -690,10 +758,11 @@ interface HintExpectation {
 	parts: Array<string>;
 	/** Strings that sit only inside parts equal to previous at the same position: the hinted call makes no charCodeAt call on them. */
 	untouched: Array<string>;
+	/** The data or previous holds an unordered array. */
+	unordered: boolean;
 }
 
 interface Expected {
-	sortArrays: boolean;
 	hashes: Array<HashExpectation>;
 	/** Hash steps that pass previous. */
 	hints: Array<HintExpectation>;
@@ -717,7 +786,7 @@ function sameKind(value: Data, previous: Data | undefined): previous is DataReco
 function rehashable(value: Data, previous: Data | undefined): Array<string> {
 	if (!isObject(value)) return [];
 	if (!sameKind(value, previous)) return stringsOf(value);
-	if (structuralKey(value, false) === structuralKey(previous, false)) return [];
+	if (structuralKey(value) === structuralKey(previous)) return [];
 	const keys = Array.isArray(value) ? [] : Object.keys(value);
 	const before = previous as Record<string, Data>;
 	return [
@@ -728,13 +797,13 @@ function rehashable(value: Data, previous: Data | undefined): Array<string> {
 	];
 }
 
-function previousData(plan: Plan, hint: Hint, sortArrays: boolean): Data | undefined {
+function previousData(plan: Plan, hint: Hint): Data | undefined {
 	switch (hint.kind) {
 		case "held":
 			return (plan.steps[hint.target] as HashStep).data;
 		case "subtree": {
 			const parent = (plan.steps[hint.target] as HashStep).data;
-			return sortArrays && Array.isArray(parent) ? undefined : (parent as Record<string, Data>)[hint.key];
+			return isUnorderedData(parent) ? undefined : (parent as Record<string, Data>)[hint.key];
 		}
 		case "none":
 		case "destroyed":
@@ -744,18 +813,25 @@ function previousData(plan: Plan, hint: Hint, sortArrays: boolean): Data | undef
 	}
 }
 
-function hintExpectation(plan: Plan, index: number, step: HashStep, sortArrays: boolean): HintExpectation {
-	const previous = previousData(plan, step.hint, sortArrays);
+// A canonical unordered array keeps the order first seen, which may not be
+// the order of the plan data at the hinted step: positions are judged only
+// where neither side is an unordered array, and work only where neither
+// side holds one.
+function hintExpectation(plan: Plan, index: number, step: HashStep): HintExpectation {
+	const previous = previousData(plan, step.hint);
 	const target = previous === undefined ? undefined : (step.hint as HeldHint | SubtreeHint).target;
-	const equal = (value: Data, other: Data) => structuralKey(value, sortArrays) === structuralKey(other, sortArrays);
-	const pairs = sameKind(step.data, previous) && !(sortArrays && Array.isArray(step.data));
+	const equal = (value: Data, other: Data) => structuralKey(value) === structuralKey(other);
+	const pairs = sameKind(step.data, previous) && !isUnorderedData(step.data) && !isUnorderedData(previous);
 	const before = previous as Record<string, Data>;
 	const parts = pairs
 		? Object.entries(step.data)
 				.filter(([name, child]) => isObject(child) && Object.hasOwn(before, name) && equal(child, before[name]))
 				.map(([name]) => name)
 		: [];
-	const rehashed = previous === undefined || sortArrays ? undefined : rehashable(step.data, previous);
+	const rehashed =
+		previous === undefined || holdsUnorderedData(step.data) || holdsUnorderedData(previous)
+			? undefined
+			: rehashable(step.data, previous);
 	return {
 		step: index,
 		kind: step.hint.kind,
@@ -763,6 +839,7 @@ function hintExpectation(plan: Plan, index: number, step: HashStep, sortArrays: 
 		whole: previous !== undefined && equal(step.data, previous),
 		parts,
 		untouched: rehashed === undefined ? [] : [...new Set(stringsOf(step.data))].filter((text) => !rehashed.includes(text)),
+		unordered: holdsUnorderedData(step.data) || holdsUnorderedData(previous),
 	};
 }
 
@@ -770,9 +847,7 @@ function hintExpectation(plan: Plan, index: number, step: HashStep, sortArrays: 
 // since the last destroy(): L1 and L2 compare only those. A drop removes a
 // result from the held set; destroy() starts a new epoch, and earlier results
 // stay held (they can still be dropped and collected) but are not compared.
-// An omitted sortArrays is false (README.md:40).
 function model(plan: Plan): Expected {
-	const sortArrays = plan.sortArrays === true;
 	const held = new Map<number, { key: string; epoch: number; data: DataRecord | DataTuple }>();
 	const hashes: Array<HashExpectation> = [];
 	const hints: Array<HintExpectation> = [];
@@ -782,20 +857,20 @@ function model(plan: Plan): Expected {
 	plan.steps.forEach((step, index) => {
 		switch (step.kind) {
 			case "hash": {
-				const structural = structuralKey(step.data, sortArrays);
+				const structural = structuralKey(step.data);
 				const peers: Array<Peer> = [];
 				for (const [peer, entry] of held) {
 					if (entry.epoch === epoch) peers.push({ step: peer, equal: entry.key === structural });
 				}
-				const parentIsTuple = Array.isArray(step.data);
+				const inAnyOrder = isUnorderedData(step.data);
 				const nested = Object.keys(step.data)
 					.filter((name) => {
 						const child = (step.data as Record<string, Data>)[name];
 						return typeof child === "object" && child !== null;
 					})
-					.map((name) => ({ key: name, parentIsTuple }));
+					.map((name) => ({ key: name, inAnyOrder }));
 				hashes.push({ step: index, data: step.data, peers, nested });
-				if (step.hint.kind !== "none") hints.push(hintExpectation(plan, index, step, sortArrays));
+				if (step.hint.kind !== "none") hints.push(hintExpectation(plan, index, step));
 				held.set(index, { key: structural, epoch, data: step.data });
 				break;
 			}
@@ -819,7 +894,7 @@ function model(plan: Plan): Expected {
 			}
 		}
 	});
-	return { sortArrays, hashes, hints, rehashes, repeats };
+	return { hashes, hints, rehashes, repeats };
 }
 
 // ---------------------------------------------------------------- driver
@@ -917,6 +992,8 @@ interface RefObservation {
 	at: string;
 	calls: number;
 	fields: Record<string, string> | null;
+	/** The distinct typeof results of the node_table keys, sorted. */
+	tableKeys: Array<string> | null;
 }
 
 const REF_FIELDS: Record<keyof State, string> = {
@@ -925,6 +1002,11 @@ const REF_FIELDS: Record<keyof State, string> = {
 	node_entry_Map: "[object WeakMap]",
 	node_table: "[object Map]",
 };
+
+function tableKeysOf(state: State): Array<string> | null {
+	if (!(state.node_table instanceof Map)) return null;
+	return [...new Set([...state.node_table.keys()].map((key) => typeof key))].sort();
+}
 
 function fieldsOf(state: State): Record<string, string> {
 	return Object.fromEntries(
@@ -992,25 +1074,27 @@ function rotate<T>(items: Array<T>, order: number): Array<T> {
 
 const OTHER_NAN = new Float64Array(new Uint32Array([1, 0x7ff80000]).buffer)[0];
 
+type Unordered = ReturnType<typeof createHaesh>[2];
+
 // A fresh input, never a plan object: records get their keys in a rotated
-// order, under sortArrays tuples get their items rotated too, and an odd
-// order gives NaN another bit pattern.
-function rebuild(value: Data, order: number, sortArrays: boolean): Data {
+// order, an unordered array gets its items rotated too and goes through the
+// instance's unordered, and an odd order gives NaN another bit pattern.
+function rebuild(value: Data, order: number, unordered: Unordered): Data {
 	if (Array.isArray(value)) {
-		const items = value.map((item) => rebuild(item, order, sortArrays));
-		return sortArrays ? rotate(items, order) : items;
+		const items = value.map((item) => rebuild(item, order, unordered));
+		return isUnorderedData(value) ? unordered(rotate(items, order)) : items;
 	}
 	if (Number.isNaN(value) && order % 2 === 1) return OTHER_NAN;
 	if (typeof value !== "object" || value === null) return value;
 	const record: DataRecord = {};
 	for (const name of rotate(Object.keys(value), order)) {
-		record[name] = rebuild(value[name], order, sortArrays);
+		record[name] = rebuild(value[name], order, unordered);
 	}
 	return record;
 }
 
-function freshInput(data: Data, order: number, sortArrays: boolean): ObjectValue | ArrayValue {
-	return rebuild(data, order, sortArrays) as ObjectValue | ArrayValue;
+function freshInput(data: Data, order: number, unordered: Unordered): ObjectValue | ArrayValue {
+	return rebuild(data, order, unordered) as ObjectValue | ArrayValue;
 }
 
 // A fresh top level whose nested records and tuples are already canonical:
@@ -1019,11 +1103,11 @@ function shallowInput(
 	æ: Haesh,
 	data: Data,
 	order: number,
-	sortArrays: boolean,
+	unordered: Unordered,
 	returns: Returns,
 	stale: Array<string>,
 ): ObjectValue | ArrayValue {
-	const input = freshInput(data, order, sortArrays) as Record<string, unknown>;
+	const input = freshInput(data, order, unordered) as Record<string, unknown>;
 	for (const name of Object.keys(input)) {
 		const child = input[name];
 		if (typeof child !== "object" || child === null) continue;
@@ -1035,14 +1119,14 @@ function shallowInput(
 }
 
 function nestedOf(run: Run, meter: Meter, canonical: object, step: HashStep, stale: Array<string>): Array<NestedObservation> {
-	const { æ, sortArrays, returns } = run;
+	const { æ, unordered, returns } = run;
 	const parent = canonical as Record<string, unknown>;
 	const nested: Array<NestedObservation> = [];
 	for (const name of Object.keys(step.data)) {
 		const child = (step.data as Record<string, Data>)[name];
 		if (typeof child !== "object" || child === null) continue;
 		try {
-			const input = freshInput(child, step.order + 1, sortArrays);
+			const input = freshInput(child, step.order + 1, unordered);
 			const before = meter.registered;
 			const shared: unknown = æ(input);
 			const registered = meter.registered - before;
@@ -1070,7 +1154,7 @@ interface Meter {
 
 interface Run {
 	æ: Haesh;
-	sortArrays: boolean;
+	unordered: Unordered;
 	held: Map<number, object>;
 	inputs: Map<number, object>;
 	weak: Map<number, WeakRef<object>>;
@@ -1079,10 +1163,16 @@ interface Run {
 	observe: (checkpoint: string, value: unknown) => void;
 }
 
+/** A second instance with the same options, whose results a hint passes. */
+interface Other {
+	æ: Haesh;
+	unordered: Unordered;
+}
+
 // Synchronous on purpose: the canonical value lives only in this frame and in
 // `held`, so dropping it from `held` leaves nothing in the async driver frame
 // that would keep it alive across a gc step.
-function previousOf(run: Run, other: Haesh, step: HashStep): unknown {
+function previousOf(run: Run, other: Other, step: HashStep): unknown {
 	switch (step.hint.kind) {
 		case "none":
 			return undefined;
@@ -1092,9 +1182,9 @@ function previousOf(run: Run, other: Haesh, step: HashStep): unknown {
 		case "subtree":
 			return (run.held.get(step.hint.target) as Record<string, unknown> | undefined)?.[step.hint.key];
 		case "other":
-			return other(freshInput(step.data, step.order + 1, run.sortArrays));
+			return other.æ(freshInput(step.data, step.order + 1, other.unordered));
 		case "plain":
-			return freshInput(step.data, step.order + 1, run.sortArrays);
+			return freshInput(step.data, step.order + 1, run.unordered);
 	}
 }
 
@@ -1114,7 +1204,7 @@ function readCounted(æ: Haesh, input: ObjectValue | ArrayValue, previous: unkno
 function hintObservation(run: Run, step: HashStep, canonical: object, previous: unknown, reads: Map<string, number>): HintObservation {
 	let unhinted: boolean | string;
 	try {
-		unhinted = run.æ(freshInput(step.data, step.order + 1, run.sortArrays)) === canonical;
+		unhinted = run.æ(freshInput(step.data, step.order + 1, run.unordered)) === canonical;
 	} catch (error) {
 		unhinted = messageOf(error);
 	}
@@ -1125,8 +1215,8 @@ function hintObservation(run: Run, step: HashStep, canonical: object, previous: 
 	return { unhinted, whole: canonical === previous, parts, reads: [...reads] };
 }
 
-function hashStep(run: Run, meter: Meter, other: Haesh, index: number, step: HashStep): void {
-	const { æ, sortArrays, held, returns, observe } = run;
+function hashStep(run: Run, meter: Meter, other: Other, index: number, step: HashStep): void {
+	const { æ, unordered, held, returns, observe } = run;
 	const stale: Array<string> = [];
 	const reads = new Map<string, number>();
 	let input: ObjectValue | ArrayValue;
@@ -1135,8 +1225,8 @@ function hashStep(run: Run, meter: Meter, other: Haesh, index: number, step: Has
 	let result: number;
 	try {
 		input = step.shallow
-			? shallowInput(æ, step.data, step.order, sortArrays, returns, stale)
-			: freshInput(step.data, step.order, sortArrays);
+			? shallowInput(æ, step.data, step.order, unordered, returns, stale)
+			: freshInput(step.data, step.order, unordered);
 		previous = previousOf(run, other, step);
 		const before = meter.registered;
 		canonical = readCounted(æ, input, previous, reads);
@@ -1200,7 +1290,7 @@ function withDate(container: Record<string, unknown>, nested: boolean): void {
 }
 
 function invalidStep(run: Run, index: number, step: InvalidStep): void {
-	const input = freshInput(step.data, 0, run.sortArrays) as Record<string, unknown>;
+	const input = freshInput(step.data, 0, run.unordered) as Record<string, unknown>;
 	withDate(input, step.nested);
 	let outcome = "returned";
 	try {
@@ -1356,7 +1446,12 @@ async function driver(
 		let state: State | undefined;
 		let calls = 0;
 		const observeRef = (at: string) =>
-			observe("ref", { at, calls, fields: state === undefined ? null : fieldsOf(state) } satisfies RefObservation);
+			observe("ref", {
+				at,
+				calls,
+				fields: state === undefined ? null : fieldsOf(state),
+				tableKeys: state === undefined ? null : tableKeysOf(state),
+			} satisfies RefObservation);
 		try {
 			const options: CreateOptions = {
 				ref: (exposed) => {
@@ -1364,11 +1459,12 @@ async function driver(
 					calls += 1;
 				},
 			};
-			if (plan.sortArrays !== undefined) options.sortArrays = plan.sortArrays;
 			if (plan.freeze !== undefined) options.freeze = plan.freeze;
 			instance = createHaesh(options);
-			const [æ, destroy] = instance;
-			if (typeof æ !== "function" || typeof destroy !== "function") throw new TypeError("createHaesh returned no [æ, destroy] pair");
+			const [æ, destroy, unordered] = instance;
+			if (typeof æ !== "function" || typeof destroy !== "function" || typeof unordered !== "function") {
+				throw new TypeError("createHaesh returned no [æ, destroy, unordered] triple");
+			}
 		} catch (error) {
 			observe("create", { errors: [messageOf(error)] } satisfies ErrorsObservation);
 			return;
@@ -1376,12 +1472,13 @@ async function driver(
 		observeRef("createHaesh");
 		const folded: FoldObservation = { longest: 0 };
 		if (fold && state !== undefined) foldTable(state, folded);
-		const [æ, destroy] = instance;
+		const [æ, destroy, unordered] = instance;
 		const collected: Array<number> = [];
-		const [other] = createHaesh({ sortArrays: plan.sortArrays, freeze: plan.freeze });
+		const [otherHaesh, , otherUnordered] = createHaesh({ freeze: plan.freeze });
+		const other: Other = { æ: otherHaesh, unordered: otherUnordered };
 		const run: Run = {
 			æ: metered(æ, meter),
-			sortArrays: plan.sortArrays === true,
+			unordered,
 			held: new Map(),
 			inputs: new Map(),
 			weak: new Map(),
@@ -1435,6 +1532,7 @@ async function driver(
 					break;
 			}
 		}
+		observeRef("the last step");
 		if (drain || plan.steps.some((step) => step.kind === "gc" || step.kind === "collect")) {
 			run.held.clear();
 			run.inputs.clear();
@@ -1469,8 +1567,9 @@ const HINT_SUBTREE = "previous is a part of a held result";
 const HINT_PLAIN = "previous is a plain object";
 const HINT_OTHER = "previous is a result of another instance";
 const HINT_DESTROYED = "previous is a result from before destroy()";
+const HINT_UNORDERED = "previous or the data holds an unordered array";
 
-const HINT_STATES = [HINT_EQUAL, HINT_PART_CHANGED, HINT_SUBTREE, HINT_PLAIN, HINT_OTHER, HINT_DESTROYED];
+const HINT_STATES = [HINT_EQUAL, HINT_PART_CHANGED, HINT_SUBTREE, HINT_PLAIN, HINT_OTHER, HINT_DESTROYED, HINT_UNORDERED];
 
 const STATES = [
 	HELD_REHASHED,
@@ -1521,6 +1620,7 @@ function reached(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expect
 		if (hint.kind === "plain") states.add(HINT_PLAIN);
 		if (hint.kind === "other") states.add(HINT_OTHER);
 		if (hint.kind === "destroyed") states.add(HINT_DESTROYED);
+		if (hint.unordered && hint.target !== undefined) states.add(HINT_UNORDERED);
 	}
 	if (expected.rehashes.length > 0) states.add(OLD_REFERENCE_HASHED);
 	if (expected.repeats.length > 0) states.add(INPUT_REPEATED);
@@ -1551,7 +1651,6 @@ const constructed = [
 		name: "record dropped before destroy(), equal record held after it",
 		enters: [HELD_REHASHED, DROPPED_COLLECTED, COLLECTED_AFTER_DESTROY],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [{ kind: "record", entries: [["a", 1]] }],
 			commands: [
@@ -1568,7 +1667,6 @@ const constructed = [
 		name: 'tuple ["x"] dropped before destroy(), ["y"] held after it',
 		enters: [HELD_REHASHED, DROPPED_COLLECTED, COLLECTED_AFTER_DESTROY],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [
 				{ kind: "tuple", items: ["x"] },
@@ -1581,7 +1679,6 @@ const constructed = [
 		name: "nested records held, a tuple dropped and collected, no destroy()",
 		enters: [HELD_REHASHED, DIFFERENT_HELD, NESTED, DROPPED_COLLECTED],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [
 				{ kind: "record", entries: [["a", { kind: "record", entries: [["b", 1]] }]] },
@@ -1595,7 +1692,6 @@ const constructed = [
 		name: "record held across destroy(), passed to æ, then hashed fresh",
 		enters: [HELD_REHASHED, OLD_REFERENCE_HASHED],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [{ kind: "record", entries: [["a", 1]] }],
 			commands: [hashOf(0), { kind: "destroy" }, { kind: "rehash", slot: 0 }, hashOf(0, 1)],
@@ -1605,7 +1701,6 @@ const constructed = [
 		name: 'tuple ["x"] dropped and collected inside held ["x", undefined] and ["x", "y"]',
 		enters: [HELD_REHASHED, DIFFERENT_HELD, DROPPED_COLLECTED],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [
 				{ kind: "tuple", items: ["x", undefined] },
@@ -1619,7 +1714,6 @@ const constructed = [
 		name: 'tuple ["x", "y"] dropped and collected beside held ["x", undefined]',
 		enters: [HELD_REHASHED, DIFFERENT_HELD, DROPPED_COLLECTED],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [
 				{ kind: "tuple", items: ["x", "y"] },
@@ -1632,7 +1726,6 @@ const constructed = [
 		name: "a record collected before its cleanup ran, equal record hashed in between",
 		enters: [HELD_REHASHED, DROPPED_COLLECTED, CLEARED_BEFORE_CLEANUP],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [{ kind: "record", entries: [["a", 1]] }],
 			commands: [{ kind: "cycle", item: 0, destroy: false, collect: true }],
@@ -1642,7 +1735,6 @@ const constructed = [
 		name: "strings, null and undefined in one tuple position, all held",
 		enters: [HELD_REHASHED, DIFFERENT_HELD],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [
 				{ kind: "tuple", items: ["x"] },
@@ -1657,7 +1749,6 @@ const constructed = [
 		name: "records with nested tuples, fresh and with canonical children, inputs repeated, no gc",
 		enters: [HELD_REHASHED, DIFFERENT_HELD, NESTED, INPUT_REPEATED, CANONICAL_CHILDREN, OLD_REFERENCE_HASHED],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [
 				{ kind: "record", entries: [["a", { kind: "tuple", items: ["x"] }]] },
@@ -1679,7 +1770,6 @@ const constructed = [
 		name: 'tuples ["x", "y"] and ["y", "x"] held under the default options',
 		enters: [HELD_REHASHED, DIFFERENT_HELD],
 		build: (generated: History): History => ({
-			sortArrays: undefined,
 			freeze: generated.freeze,
 			pool: [
 				{ kind: "tuple", items: ["x", "y"] },
@@ -1694,7 +1784,6 @@ const constructed = [
 		name: 'tuple ["x"] collected before its cleanup ran, equal tuple hashed in between',
 		enters: [HELD_REHASHED, DROPPED_COLLECTED, CLEARED_BEFORE_CLEANUP],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [{ kind: "tuple", items: ["x"] }],
 			commands: [{ kind: "cycle", item: 0, destroy: false, collect: true }],
@@ -1703,7 +1792,6 @@ const constructed = [
 		name: "records and tuples that throw part way, at the top level and nested",
 		enters: [NESTED, THREW_PART_WAY],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [
 				{ kind: "record", entries: [["a", "x"], ["b", { kind: "tuple", items: ["y", "x"] }]] },
@@ -1722,7 +1810,6 @@ const constructed = [
 		name: "records of 17 and 16 keys in reverse order with NaN values, hashed again with another NaN bit pattern",
 		enters: [HELD_REHASHED, DIFFERENT_HELD],
 		build: (generated: History): History => ({
-			sortArrays: generated.sortArrays,
 			freeze: generated.freeze,
 			pool: [
 				{ kind: "record", entries: [...KEYS].reverse().map((name): [Key, Shape] => [name, Number.NaN]) },
@@ -1731,9 +1818,23 @@ const constructed = [
 			commands: [hashOf(0), hashOf(1)],
 		}),
 	},
+	{
+		name: 'unordered [] and ["x"] held beside the tuple []',
+		enters: [DIFFERENT_HELD],
+		build: (generated: History): History => ({
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "tuple", items: [], unordered: true },
+				{ kind: "tuple", items: ["x"], unordered: true },
+				{ kind: "tuple", items: [] },
+			],
+			commands: [hashOf(0), hashOf(1), hashOf(2)],
+		}),
+	},
 ];
 
 const CLEAN = constructed[2].name;
+const UNORDERED_HELD = constructed[constructed.length - 1].name;
 const ACROSS_DESTROY = constructed[3].name;
 
 const CYCLE = constructed[6].name;
@@ -1758,8 +1859,7 @@ const sameReferenceHistories = {
 			name: "record with a long string held across gc, a long string of its length that differs in one character hashed first",
 			enters: [HELD_REHASHED, DIFFERENT_HELD, LONG_PAIR_ACROSS_GC],
 			build: (generated: History): History => ({
-				sortArrays: generated.sortArrays,
-				freeze: generated.freeze,
+					freeze: generated.freeze,
 				pool: [
 					{ kind: "record", entries: [["a", LONG]] },
 					{ kind: "record", entries: [["a", LONG_PEER]] },
@@ -1867,7 +1967,7 @@ function checkEqualsData(plan: Plan, trace: ReadonlyArray<Observation>, expected
 	for (const hash of expected.hashes) {
 		const actual = observed.get(hash.step);
 		if (actual === undefined || actual.error !== undefined) continue;
-		if (structuralKey(actual.value, expected.sortArrays) !== structuralKey(hash.data, expected.sortArrays)) {
+		if (!matchesData(actual.value, hash.data)) {
 			return violation("hash", `the canonical value of step ${hash.step} is not structurally equal to its data`, L3, {
 				actual: actual.value,
 				expected: hash.data,
@@ -1884,7 +1984,7 @@ function checkEqualsData(plan: Plan, trace: ReadonlyArray<Observation>, expected
 	for (const repeat of expected.repeats) {
 		const actual = repeated.get(repeat.step);
 		if (actual === undefined || actual.error !== undefined) continue;
-		if (structuralKey(actual.value, expected.sortArrays) !== structuralKey(repeat.data, expected.sortArrays)) {
+		if (!matchesData(actual.value, repeat.data)) {
 			return violation("repeat", `æ on a repeated input instance at step ${repeat.step} is not structurally equal to its data`, L3, {
 				actual: actual.value,
 				expected: repeat.data,
@@ -1894,8 +1994,8 @@ function checkEqualsData(plan: Plan, trace: ReadonlyArray<Observation>, expected
 	return pass;
 }
 
-// Under sortArrays a canonical tuple keeps the order it was first seen in, so
-// for a tuple parent the shared child only has to be one of its elements.
+// A canonical unordered array keeps the order first seen, so for an unordered
+// parent the shared child only has to be one of its elements.
 function checkNestedShared(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
 	const observed = hashObservations(trace);
 	for (const hash of expected.hashes) {
@@ -1904,7 +2004,7 @@ function checkNestedShared(plan: Plan, trace: ReadonlyArray<Observation>, expect
 		for (const owed of hash.nested) {
 			const nested = actual.nested.find((entry) => entry.key === owed.key);
 			if (nested === undefined || nested.error !== undefined) continue;
-			const shared = expected.sortArrays && owed.parentIsTuple ? nested.inParent : nested.sameAsChild;
+			const shared = owed.inAnyOrder ? nested.inParent : nested.sameAsChild;
 			if (shared !== true) {
 				return violation(
 					"hash",
@@ -2021,9 +2121,9 @@ oracleProperty({
 	work: { ratio: 1.02 },
 	law: {
 		statement:
-			"For every history on one instance and every datum d whose result c the caller still holds, with no destroy() since c was returned, æ(d′) === c for every fresh structurally equal d′ (records in any key order, tuples in order, any order with sortArrays).",
+			"For every history on one instance and every datum d whose result c the caller still holds, with no destroy() since c was returned, æ(d′) === c for every fresh structurally equal d′ (records in any key order, tuples in order, unordered arrays in any order).",
 		authority:
-			'README.md:6 ("Call æ twice with structurally equal data and you get the same reference back") and README.md:8-9. Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: destroy() is a cleanup function that frees the memory; it does not destroy the instance, and the instance stays in use after it; a value B created after destroy() and held keeps its entry when the garbage collector frees a value A created before it.',
+			'README.md:6 ("Call æ twice with structurally equal data and you get the same reference back") and README.md:8-9. Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: destroy() is a cleanup function that frees the memory; it does not destroy the instance, and the instance stays in use after it; a value B created after destroy() and held keeps its entry when the garbage collector frees a value A created before it. Decision by Martin Adamko (GitHub attitude), 2026-12-13: every array is a tuple unless it went through the unordered that createHaesh returns, which makes it a multiset, a different value from the tuple of the same items.',
 		limits:
 			"Results from before the last destroy() are not compared. No functions, -0, prototype-named or symbol keys, or inputs mutated after hashing. gc is forced with gc() and short timeouts; a value the engine keeps alive is not collected.",
 	},
@@ -2051,7 +2151,7 @@ oracleProperty({
 	law: {
 		statement:
 			"For every two structurally different data hashed on one instance and both held, with no destroy() between them, æ returns different references.",
-		authority: "README.md:8-9 (records unordered, tuples ordered). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
+		authority: "README.md:8-9 (records unordered, tuples ordered). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-13: every array is a tuple unless it went through the unordered that createHaesh returns, which makes it a multiset, a different value from the tuple of the same items.",
 		limits:
 			"Only results returned since the last destroy() are compared. No functions, -0, prototype-named or symbol keys, or inputs mutated after hashing.",
 	},
@@ -2083,6 +2183,7 @@ function collidingReached(plan: Plan, trace: ReadonlyArray<Observation>, expecte
 const COLLIDING_REQUIRED = [HELD_REHASHED, DIFFERENT_HELD, DROPPED_COLLECTED, COLLIDED];
 const COLLIDING_RECORDS = 'records { a: 1 }, { a: 0 }, { a: undefined } and { b: undefined } held in one chain';
 const COLLIDING_RECORD_TUPLE = 'tuple ["x"], records { "0": "x" } and { "0": "x", length: 1 }, and tuple ["y"] held in one chain';
+const COLLIDING_MARKS = 'tuples ["x", "y"] and [] beside unordered ["y", "x"] and [], all in one chain';
 const COLLIDING_UNLINK = 'records { a: 0 }, { a: 1 } and { a: "x" } in one chain, the oldest dropped and collected, the middle one hashed again';
 
 const collidingHistories = {
@@ -2097,8 +2198,7 @@ const collidingHistories = {
 			name: COLLIDING_RECORDS,
 			enters: [COLLIDED, HELD_REHASHED, DIFFERENT_HELD],
 			build: (generated: History): History => ({
-				sortArrays: generated.sortArrays,
-				freeze: generated.freeze,
+					freeze: generated.freeze,
 				pool: [
 					{ kind: "record", entries: [["a", 1]] },
 					{ kind: "record", entries: [["a", 0]] },
@@ -2112,8 +2212,7 @@ const collidingHistories = {
 			name: COLLIDING_RECORD_TUPLE,
 			enters: [COLLIDED, HELD_REHASHED, DIFFERENT_HELD],
 			build: (generated: History): History => ({
-				sortArrays: generated.sortArrays,
-				freeze: generated.freeze,
+					freeze: generated.freeze,
 				pool: [
 					{ kind: "tuple", items: ["x"] },
 					{ kind: "record", entries: [["0", "x"]] },
@@ -2124,25 +2223,37 @@ const collidingHistories = {
 			}),
 		},
 		{
-			name: 'tuples ["x", "y"], ["y", 1] and ["x"] held in one chain under sortArrays',
+			name: 'unordered arrays ["x", "y"], ["y", 1] and ["x"] held in one chain',
 			enters: [COLLIDED, HELD_REHASHED, DIFFERENT_HELD],
 			build: (generated: History): History => ({
-				sortArrays: true,
+				freeze: generated.freeze,
+				pool: [
+					{ kind: "tuple", items: ["x", "y"], unordered: true },
+					{ kind: "tuple", items: ["y", 1], unordered: true },
+					{ kind: "tuple", items: ["x"], unordered: true },
+				],
+				commands: [hashOf(0), hashOf(1), hashOf(2)],
+			}),
+		},
+		{
+			name: COLLIDING_MARKS,
+			enters: [COLLIDED, HELD_REHASHED, DIFFERENT_HELD],
+			build: (generated: History): History => ({
 				freeze: generated.freeze,
 				pool: [
 					{ kind: "tuple", items: ["x", "y"] },
-					{ kind: "tuple", items: ["y", 1] },
-					{ kind: "tuple", items: ["x"] },
+					{ kind: "tuple", items: ["y", "x"], unordered: true },
+					{ kind: "tuple", items: [] },
+					{ kind: "tuple", items: [], unordered: true },
 				],
-				commands: [hashOf(0), hashOf(1), hashOf(2)],
+				commands: [hashOf(0), hashOf(1), hashOf(2), hashOf(3), hashOf(1, 1), hashOf(3, 1), hashOf(0, 1)],
 			}),
 		},
 		{
 			name: COLLIDING_UNLINK,
 			enters: COLLIDING_REQUIRED,
 			build: (generated: History): History => ({
-				sortArrays: generated.sortArrays,
-				freeze: generated.freeze,
+					freeze: generated.freeze,
 				pool: [
 					{ kind: "record", entries: [["a", 0]] },
 					{ kind: "record", entries: [["a", 1]] },
@@ -2214,6 +2325,17 @@ oracleProperty({
 					(hash) => ({ ...hash, sameAs: [0] }),
 				),
 		},
+		{
+			name: 'the unordered ["y", "x"] shares the reference of the tuple ["x", "y"] in its chain',
+			law: L2,
+			history: { constructed: COLLIDING_MARKS },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => hash.step === 1,
+					(hash) => ({ ...hash, sameAs: [0] }),
+				),
+		},
 	],
 });
 
@@ -2223,11 +2345,11 @@ oracleProperty({
 	id: "haesh-canonical-equals-data",
 	law: {
 		statement:
-			"For every datum d, æ(d) has the same own keys and values as d, deeply (tuples compared as multisets under sortArrays), and æ(æ(d)) === æ(d).",
+			"For every datum d, æ(d) has the same own keys and values as d, deeply (unordered arrays compared as multisets), and æ(æ(d)) === æ(d).",
 		authority:
-			'README.md:6 ("Records and Tuples without custom classes") and README.md:40 for multiset tuples. Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:6 ("Records and Tuples without custom classes"). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-13: every array is a tuple unless it went through the unordered that createHaesh returns, which makes it a multiset, a different value from the tuple of the same items.',
 		limits:
-			"Under sortArrays the canonical tuple's order is not checked here; haesh-sort-arrays-order checks it. Frozenness is checked by haesh-freeze. No functions, -0, prototype-named or symbol keys.",
+			"The order of a canonical unordered array is not checked here; haesh-unordered-first-seen-order checks it. Frozenness is checked by haesh-freeze. No functions, -0, prototype-named or symbol keys.",
 	},
 	histories,
 	check: checkEqualsData,
@@ -2252,11 +2374,11 @@ oracleProperty({
 	id: "haesh-nested-values-shared",
 	law: {
 		statement:
-			"For every datum d with a nested record or tuple at key k, æ(d)[k] === æ(d[k]); under sortArrays, for a tuple d, æ(d[k]) is one of æ(d)'s elements.",
+			"For every datum d with a nested record or tuple at key k, æ(d)[k] === æ(d[k]); for an unordered array d, æ(d[k]) is one of æ(d)'s elements.",
 		authority:
 			'README.md:10 ("Nested values are canonicalized automatically and shared"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
-			"Checked right after each hash, against a fresh copy of d[k]. Under sortArrays a tuple parent is checked by membership, not position. No functions, -0, prototype-named or symbol keys.",
+			"Checked right after each hash, against a fresh copy of d[k]. An unordered parent is checked by membership, not position. No functions, -0, prototype-named or symbol keys.",
 	},
 	histories,
 	check: checkNestedShared,
@@ -2285,7 +2407,7 @@ oracleProperty({
 	law: {
 		statement:
 			"For every record or tuple made of records, tuples, strings, numbers, bigints, booleans, null and undefined, æ returns without throwing, also for æ(æ(d)) and nested parts, and no cleanup callback of the instance throws asynchronously. æ throws a TypeError when it is called during a walk, from a leaf hook or a getter.",
-		authority: "README.md:74 (accepted value types; a call during a walk throws). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
+		authority: "README.md:72 (accepted value types; a call during a walk throws). Approved by Martin Adamko (GitHub attitude), 2026-12-09.",
 		limits:
 			"Functions are not generated. No -0, prototype-named or symbol keys. Calls during a walk are generated only in the leaf hook histories, from the hook; getters are not generated.",
 	},
@@ -2393,7 +2515,7 @@ const L10 = "ref state empties";
 // The driver drains every history: it drops every result and input, collects
 // until its own registry has seen the dropped results go, and then reads the
 // state that `ref` exposes. The caller holds nothing at that point, so every
-// counted entry is owed to be gone (README.md:12, 43-44, 78).
+// counted entry is owed to be gone (README.md:12, 41-42, 76).
 function checkStateEmpty(plan: Plan | HookPlan, trace: ReadonlyArray<Observation>): Verdict {
 	const observation = trace.find((entry) => entry.checkpoint === "state");
 	if (observation === undefined) {
@@ -2430,7 +2552,7 @@ oracleProperty({
 		statement:
 			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: node_table and leaf_key_Map are empty.",
 		authority:
-			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:43-44 (ref) and README.md:78 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:41-42 (ref) and README.md:76 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
 			"The WeakMaps node_entry_Map and input_node_Map cannot be counted. The WeakMap of leaf identity ids, outside `ref`, is seen only through what it keeps in the counted maps. gc is forced with gc() and short timeouts.",
 	},
@@ -2456,16 +2578,17 @@ oracleProperty({
 const L18 = "ref state shape";
 
 function checkRefShape(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
-	const expected = { calls: "at least 1", fields: REF_FIELDS };
+	const expected = { calls: "at least 1", fields: REF_FIELDS, tableKeys: "none or number" };
 	const refs = trace.filter((observation) => observation.checkpoint === "ref");
 	if (refs.length === 0) {
 		return violation("ref", "the driver never read the state that ref exposes", L18, { actual: null, expected });
 	}
 	for (const observation of refs) {
 		const ref = observation.value as RefObservation;
-		const actual = { calls: ref.calls, fields: ref.fields };
-		if (ref.calls >= 1 && JSON.stringify(ref.fields) === JSON.stringify(REF_FIELDS)) continue;
-		return violation("ref", `after ${ref.at}, ref was called ${ref.calls} times, and the object it received has other fields or kinds`, L18, {
+		const actual = { calls: ref.calls, fields: ref.fields, tableKeys: ref.tableKeys };
+		const numberKeys = ref.tableKeys !== null && ref.tableKeys.every((kind) => kind === "number");
+		if (ref.calls >= 1 && numberKeys && JSON.stringify(ref.fields) === JSON.stringify(REF_FIELDS)) continue;
+		return violation("ref", `after ${ref.at}, ref was called ${ref.calls} times, and the object it received has other fields, kinds or node_table keys`, L18, {
 			actual,
 			expected,
 		});
@@ -2479,15 +2602,26 @@ oracleProperty({
 	id: "haesh-ref-state-shape",
 	law: {
 		statement:
-			"For every history, `ref` is called at least once, during createHaesh; after createHaesh, after every destroy() and at the end of the history, the object from the latest call has the fields input_node_Map and node_entry_Map, each a WeakMap, and leaf_key_Map and node_table, each a Map.",
+			"For every history, `ref` is called at least once, during createHaesh; after createHaesh, after every destroy() and at the end of the history, the object from the latest call has the fields input_node_Map and node_entry_Map, each a WeakMap, and leaf_key_Map and node_table, each a Map, and every node_table key is a number.",
 		authority:
-			'README.md:43 ("Optional reference to the internal state (tests, debugging)") and the exported State type. Decision by Martin Adamko (GitHub attitude), 2026-12-13: the ref state is part of the contract; `ref` receives one object with node_table, node_entry_Map, leaf_key_Map and input_node_Map. The kind of each field is the one the exported State type declares (src/index.ts, State).',
+			'README.md:41 ("Optional reference to the internal state (tests, debugging)") and the exported State type. Decision by Martin Adamko (GitHub attitude), 2026-12-13: the ref state is part of the contract; `ref` receives one object with node_table, node_entry_Map, leaf_key_Map and input_node_Map. The kind of each field is the one the exported State type declares (src/index.ts, State). Decision by Martin Adamko (GitHub attitude), 2026-12-13: every node_table key is a number.',
 		limits:
-			"Only the kind of each State field is judged, read with Object.prototype.toString, not what the maps hold: the ref state laws judge their entries. Other fields on the object are not judged, nor how many times ref is called beyond the first.",
+			"Only the kind of each State field and the typeof of each node_table key are judged, read with Object.prototype.toString and typeof, not what the maps hold: the ref state laws judge their entries. Keys are also read after the last step, before the driver drops its results. Other fields on the object are not judged, nor how many times ref is called beyond the first.",
 	},
 	histories,
 	check: checkRefShape,
 	calibrations: [
+		{
+			name: "an unordered [] is filed under an undefined node_table key",
+			law: L18,
+			history: { constructed: UNORDERED_HELD },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "ref"
+						? { checkpoint: "ref", value: { ...(observation.value as RefObservation), tableKeys: ["number", "undefined"] } }
+						: observation,
+				),
+		},
 		{
 			name: "the ref state has no node_entry_Map",
 			law: L18,
@@ -2561,13 +2695,15 @@ oracleProperty({
 // ---------------------------------------------------------------- previous hint
 
 const L17 = "previous hint";
+const U7 = "previous hint with unordered arrays";
 
-function checkHint(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+function hintCheck(law: string, judged: (owed: HintExpectation) => boolean) {
+	return (plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict => {
 	const observed = hashObservations(trace);
-	for (const owed of expected.hints) {
+	for (const owed of expected.hints.filter(judged)) {
 		const error = observed.get(owed.step)?.error;
 		if (error !== undefined) {
-			return violation("hash", `æ(v, previous) at step ${owed.step} threw (previous ${owed.kind})`, L17, {
+			return violation("hash", `æ(v, previous) at step ${owed.step} threw (previous ${owed.kind})`, law, {
 				actual: error,
 				expected: "a result",
 			});
@@ -2575,38 +2711,44 @@ function checkHint(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expe
 		const actual = observed.get(owed.step)?.hint;
 		if (actual === undefined) continue;
 		if (actual.unhinted !== true) {
-			return violation("hash", `æ(v, previous) at step ${owed.step} is not æ(v) (previous ${owed.kind})`, L17, {
+			return violation("hash", `æ(v, previous) at step ${owed.step} is not æ(v) (previous ${owed.kind})`, law, {
 				actual: actual.unhinted,
 				expected: true,
 			});
 		}
 		if (owed.target === undefined || observed.get(owed.target)?.sameAs === undefined) continue;
 		if (owed.whole && !actual.whole) {
-			return violation("hash", `step ${owed.step} hashed data equal to previous, but æ did not return previous`, L17, {
+			return violation("hash", `step ${owed.step} hashed data equal to previous, but æ did not return previous`, law, {
 				actual: false,
 				expected: true,
 			});
 		}
 		const missing = owed.parts.filter((name) => !actual.parts.includes(name));
 		if (missing.length > 0) {
-			return violation("hash", `at step ${owed.step} the parts equal to previous are not the parts of previous`, L17, {
+			return violation("hash", `at step ${owed.step} the parts equal to previous are not the parts of previous`, law, {
 				actual: actual.parts,
 				expected: owed.parts,
 			});
 		}
 		const reread = actual.reads.filter(([text]) => owed.untouched.includes(text));
 		if (reread.length > 0) {
-			return violation("hash", `step ${owed.step} hashed strings again that sit only in parts equal to previous`, L17, {
+			return violation("hash", `step ${owed.step} hashed strings again that sit only in parts equal to previous`, law, {
 				actual: reread.map(([text, calls]) => [text.length > 8 ? `${text.slice(0, 8)}… (${text.length})` : text, calls]),
 				expected: [],
 			});
 		}
 	}
 	return pass;
+	};
 }
+
+const checkHint = hintCheck(L17, () => true);
+const checkUnorderedHint = hintCheck(U7, (owed) => owed.unordered);
 
 const HINT_PARTS = "records with long strings hashed with previous: equal, one part changed, a key added, removed and swapped, with canonical children, and a part of it";
 const HINT_SHAPES = "records and tuples with long strings hashed with previous of the other kind, a tuple with one nested tuple changed, and a record with one value changed";
+const HINT_MARKS =
+	"unordered arrays hashed with previous: reordered, a tuple of the same items in both directions, and a record whose unordered part was reordered";
 const HINT_IGNORED = "previous that is not a canonical result: a plain copy, a result of another instance, a result from before destroy()";
 
 const hintHistories = {
@@ -2618,8 +2760,7 @@ const hintHistories = {
 			name: HINT_PARTS,
 			enters: [HINT_EQUAL, HINT_PART_CHANGED, HINT_SUBTREE],
 			build: (generated: History): History => ({
-				sortArrays: undefined,
-				freeze: generated.freeze,
+					freeze: generated.freeze,
 				pool: [
 					{
 						kind: "record",
@@ -2648,8 +2789,7 @@ const hintHistories = {
 			name: HINT_SHAPES,
 			enters: [HINT_EQUAL, HINT_PART_CHANGED],
 			build: (generated: History): History => ({
-				sortArrays: undefined,
-				freeze: generated.freeze,
+					freeze: generated.freeze,
 				pool: [
 					{ kind: "record", entries: [["a", { kind: "record", entries: [["b", LONG]] }], ["c", "x"]] },
 					{ kind: "tuple", items: [{ kind: "record", entries: [["b", LONG]] }, { kind: "tuple", items: ["x", LONG_PEER] }, "y"] },
@@ -2667,11 +2807,31 @@ const hintHistories = {
 			}),
 		},
 		{
+			name: HINT_MARKS,
+			enters: [HINT_EQUAL, HINT_PART_CHANGED, HINT_UNORDERED],
+			build: (generated: History): History => ({
+				freeze: generated.freeze,
+				pool: [
+					{ kind: "tuple", items: ["x", LONG], unordered: true },
+					{ kind: "tuple", items: ["x", LONG] },
+					{ kind: "record", entries: [["a", { kind: "tuple", items: ["x", "y"], unordered: true }], ["c", "x"]] },
+					{ kind: "record", entries: [["a", { kind: "tuple", items: ["y", "x"], unordered: true }], ["c", "y"]] },
+				],
+				commands: [
+					hashOf(2),
+					hashOf(3, 0, false, "held", 0),
+					hashOf(1),
+					hashOf(0, 0, false, "held", 2),
+					hashOf(0, 1, false, "held", 3),
+					hashOf(1, 0, false, "held", 3),
+				],
+			}),
+		},
+		{
 			name: HINT_IGNORED,
 			enters: [HINT_EQUAL, HINT_PLAIN, HINT_OTHER, HINT_DESTROYED],
 			build: (generated: History): History => ({
-				sortArrays: generated.sortArrays,
-				freeze: generated.freeze,
+					freeze: generated.freeze,
 				pool: [{ kind: "record", entries: [["a", { kind: "record", entries: [["b", LONG]] }], ["c", "x"]] }],
 				commands: [
 					hashOf(0),
@@ -2705,11 +2865,11 @@ oracleProperty({
 	work: { ratio: 1 },
 	law: {
 		statement:
-			"For every hash of data v with a previous p: æ(v, p) === æ(v), whether or not p is a canonical result of this instance; a p that is not one (a plain object, a result of another instance, a result from before destroy()) is ignored; and when p is one, æ returns p when v equals p, each record or tuple of v equal to the one of p at its key holds that one in the result, and with sortArrays off æ makes no charCodeAt call on a string that sits only inside parts equal to p at the same position.",
+			"For every hash of data v with a previous p: æ(v, p) === æ(v), whether or not p is a canonical result of this instance; a p that is not one (a plain object, a result of another instance, a result from before destroy()) is ignored; and when p is one, æ returns p when v equals p, each record or tuple of v equal to the one of p at its key holds that one in the result, and æ makes no charCodeAt call on a string that sits only inside parts equal to p at the same position. This holds with unordered arrays in v or p.",
 		authority:
-			"README.md:78-82 (\"`previous` is an optional hint: a canonical value that the same instance returned before.\" \"`æ` compares `value` with `previous`. It returns each equal object or array from `previous` without a new hash. When a part changed, `æ` hashes that part and its direct values again.\" \"`æ` ignores a `previous` that is not a canonical result of the same instance. This includes a plain object, a value from a different instance, and a value from before `destroy()`.\" \"`previous` does not change the result: `æ(value, previous) === æ(value)`.\"), approved as a law by Martin Adamko (GitHub attitude) on 2026-12-13 when he chose to build the \"previous hint law\" group.",
+			"README.md:76-80 (\"`previous` is an optional hint: a canonical value that the same instance returned before.\" \"`æ` compares `value` with `previous`. It returns each equal object or array from `previous` without a new hash. When a part changed, `æ` hashes that part and its direct values again.\" \"`æ` ignores a `previous` that is not a canonical result of the same instance. This includes a plain object, a value from a different instance, and a value from before `destroy()`.\" \"`previous` does not change the result: `æ(value, previous) === æ(value)`.\"), approved as a law by Martin Adamko (GitHub attitude) on 2026-12-13 when he chose to build the \"previous hint law\" group.",
 		limits:
-			"\"Without a new hash\" is observed as charCodeAt calls, so it is judged only on strings: a part that holds only numbers, booleans, null or undefined is judged by the work bound alone. Under sortArrays the work is not judged: æ pairs the items of a tuple with previous by position, so a reordered tuple that equals previous is hashed again, and a tuple's canonical order is the order first seen. A part of a tuple is judged for identity only with sortArrays off, and under sortArrays a previous taken at an index of a held tuple is judged only for æ(v, p) === æ(v), because the canonical tuple keeps the order first seen. Parts are judged one level down; deeper equal parts only through the strings they hold. Ignoring is judged through æ(v, p) === æ(v), not through the work an ignored p saves or costs. previous is a held result, a part of one at its first nested key, a held result from before destroy(), a result of another instance with the same options for equal data, or a plain copy of the data; a dropped result is not passed, because a caller that passes a result holds it. The limits of the same-reference law apply.",
+			"\"Without a new hash\" is observed as charCodeAt calls, so it is judged only on strings: a part that holds only numbers, booleans, null or undefined is judged by the work bound alone. When v or p holds an unordered array the work is not judged: æ pairs the items of an array with previous by position, so a reordered unordered array that equals previous is hashed again, and its canonical order is the order first seen. A part is judged for identity only when neither v nor p is an unordered array, and a previous taken at an index of a held unordered array is judged only for æ(v, p) === æ(v), because the canonical array keeps the order first seen. Parts are judged one level down; deeper equal parts only through the strings they hold. Ignoring is judged through æ(v, p) === æ(v), not through the work an ignored p saves or costs. previous is a held result, a part of one at its first nested key, a held result from before destroy(), a result of another instance with the same options for equal data, or a plain copy of the data; a dropped result is not passed, because a caller that passes a result holds it. The limits of the same-reference law apply.",
 	},
 	histories: hintHistories,
 	check: checkHint,
@@ -2756,6 +2916,47 @@ oracleProperty({
 					trace,
 					(hint) => hint.whole,
 					(hint) => ({ ...hint, reads: [[LONG, 24]] }),
+				),
+		},
+	],
+});
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-unordered-previous-hint",
+	work: { ratio: 1 },
+	law: {
+		statement:
+			"For every hash of data v with a previous p where v or p holds an array that went through unordered, the previous laws hold: æ(v, p) === æ(v), æ returns p when v equals p, and each record or tuple of v equal to the one of p at its key holds that one; the hint pairs items by position.",
+		authority:
+			"README.md:76-80, as for haesh-previous-hint. Decision by Martin Adamko (GitHub attitude), 2026-12-13: the previous laws hold with unordered arrays, and the hint pairs items by position.",
+		limits:
+			"The work is not judged when v or p holds an unordered array: its canonical order is the order first seen, so which items sit at one position follows the history. A part is judged for identity only when neither v nor p is an unordered array. The limits of haesh-previous-hint apply.",
+	},
+	histories: hintHistories,
+	check: checkUnorderedHint,
+	calibrations: [
+		{
+			name: "a tuple hashed with an unordered previous of the same items returns previous",
+			law: U7,
+			history: { constructed: HINT_MARKS },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => hash.step === 5,
+					(hash) => ({ ...hash, hint: { ...(hash.hint as HintObservation), unhinted: false } }),
+				),
+		},
+		{
+			name: "a reordered unordered array equal to previous gets a new reference",
+			law: U7,
+			history: { constructed: HINT_MARKS },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => hash.step === 4,
+					(hash) => ({ ...hash, hint: { ...(hash.hint as HintObservation), whole: false } }),
 				),
 		},
 	],
@@ -2886,7 +3087,7 @@ oracleProperty({
 		statement:
 			'For every two data that differ only in which function instance they hold, æ returns different references.',
 		authority:
-			'README.md:11 and README.md:72 (functions are matched by instance; same-source closures can capture different values and must not compare equal). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:11 and README.md:70 (functions are matched by instance; same-source closures can capture different values and must not compare equal). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
 			'Instances all come from one factory, so all share one source text. Every result is held; no gc or destroy().',
 	},
@@ -2967,7 +3168,7 @@ type InputKind = (typeof INPUT_KINDS)[number];
 
 interface InputHistory {
 	kind: InputKind;
-	/** Whether the instance has a leaf hook that keys every object, so only the top-level check can refuse it (README.md:50). */
+	/** Whether the instance has a leaf hook that keys every object, so only the top-level check can refuse it (README.md:48). */
 	hook: boolean;
 }
 
@@ -3034,7 +3235,7 @@ interface InputObservation {
 }
 
 // A null-prototype object is a record, and so is a plain object with an own
-// `constructor` key: README.md:74 says "Accepts objects".
+// `constructor` key: README.md:72 says "Accepts objects".
 function inputModel(history: InputHistory): InputOutcome {
 	if (history.kind === "null" || history.kind === "undefined") return "returned it";
 	if (history.kind === "null-prototype record" || history.kind.startsWith("record with")) return "returned";
@@ -3072,7 +3273,7 @@ oracleProperty({
 		statement:
 			"For every top-level null or undefined, æ returns it; for every other top-level input that is not a record or a tuple, æ throws a TypeError. A null-prototype object counts as a record, and so does a plain object with an own `constructor` key.",
 		authority:
-			'README.md:74 ("null and undefined pass through. Anything else throws a TypeError"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:72 ("null and undefined pass through. Anything else throws a TypeError"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
 			"Top-level inputs only, one call per fresh instance, Array subclasses and proxies are not covered.",
 	},
@@ -3100,238 +3301,774 @@ oracleProperty({
 	],
 });
 
-// ---------------------------------------------------------------- sortArrays order
+// ---------------------------------------------------------------- unordered arrays
 
-// Each history hashes tuples of a few leaves of every primitive kind, some
-// with nested tuples, and holds every result. The plan's item order is the
-// input's order.
-type OrderTuple = Array<Leaf | Array<Leaf>>;
-
-interface OrderHistory {
-	sortArrays: boolean | undefined;
-	tuples: Array<OrderTuple>;
+// Each history hashes arrays of a few leaves of every primitive kind, some
+// with nested arrays, on one instance, and holds every result. An array goes
+// through the instance's unordered when its `unordered` is set. A step builds
+// a fresh input, or passes the input or the result of the step before through
+// unordered and hashes it again.
+interface MarkArray {
+	items: Array<Leaf | MarkArray>;
+	unordered?: true;
 }
 
-const orderLeaf = fc.constantFrom<Leaf>("x", "y", 0, 1, 0.5, Number.NaN, 1n, true, false, null, undefined);
-const orderTuple: fc.Arbitrary<OrderTuple> = fc.array(
-	fc.oneof(
-		{ arbitrary: orderLeaf, weight: 3 },
-		{ arbitrary: fc.array(orderLeaf, { maxLength: 3 }), weight: 1 },
-	),
-	{ maxLength: 3 },
+type MarkSource = "fresh" | "input" | "result" | "elsewhere";
+
+interface MarkEntry {
+	array: MarkArray;
+	source: MarkSource;
+	/** For a result source: picks a nested array of the result to mark instead of its top. */
+	part?: number;
+}
+
+interface MarkHistory {
+	entries: Array<MarkEntry>;
+}
+
+interface MarkStep {
+	data: DataTuple;
+	source: MarkSource;
+	/** For a result step: the index of the nested array of the result before it that the step marks; none marks the top. */
+	part?: number;
+}
+
+interface MarkPlan {
+	steps: Array<MarkStep>;
+}
+
+const markLeaf = fc.constantFrom<Leaf>("x", "y", 0, 1, 0.5, Number.NaN, 1n, true, false, null, undefined);
+
+function markArrayOf(item: fc.Arbitrary<Leaf | MarkArray>): fc.Arbitrary<MarkArray> {
+	return fc.record(
+		{ items: fc.array(item, { maxLength: 3 }), unordered: fc.constant(true as const) },
+		{ requiredKeys: ["items"] },
+	);
+}
+
+const markArray = markArrayOf(
+	fc.oneof({ arbitrary: markLeaf, weight: 3 }, { arbitrary: markArrayOf(markLeaf), weight: 1 }),
 );
 
-interface OrderExpected {
-	sortArrays: boolean;
-	/** The canonical value owed for each hash: under sortArrays, the order its multiset was first seen in. */
+const markArbitrary: fc.Arbitrary<MarkHistory> = fc.record({
+	entries: fc.array(
+		fc.record(
+			{
+				array: markArray,
+				source: fc.constantFrom<MarkSource>("fresh", "input", "result", "elsewhere"),
+				part: fc.nat(2),
+			},
+			{ requiredKeys: ["array", "source"] },
+		),
+		{ minLength: 1, maxLength: 6 },
+	),
+});
+
+function markDataOf(array: MarkArray): DataTuple {
+	return dataOf({
+		kind: "tuple",
+		items: array.items.map(function shapeOf(item): Shape {
+			if (typeof item !== "object" || item === null) return item;
+			return { kind: "tuple", items: item.items.map(shapeOf), ...(item.unordered === true ? { unordered: true as const } : {}) };
+		}),
+		...(array.unordered === true ? { unordered: true as const } : {}),
+	}) as DataTuple;
+}
+
+function tupleData(value: DataTuple): DataTuple {
+	return value.map((item) => (Array.isArray(item) ? tupleData(item) : item));
+}
+
+// Legality lives here: the first step, which has no step before it, builds a
+// fresh input. A step that passes the input of the step before through
+// unordered hashes the same items with an unordered top; one that passes the
+// result of a second instance hashes them with an unordered top over tuples,
+// because that result holds no mark of this instance. A result step marks the
+// result of the step before, or a nested array of it, and hashes what it
+// marked: unordered refuses it, so its data is that value unchanged.
+function resolveMarks(history: MarkHistory): MarkPlan {
+	const steps: Array<MarkStep> = [];
+	for (const entry of history.entries) {
+		const before = steps.at(-1);
+		if (entry.source === "fresh" || before === undefined) {
+			steps.push({ data: markDataOf(entry.array), source: "fresh" });
+			continue;
+		}
+		if (entry.source === "result") {
+			const parts = before.data.flatMap((item, at) => (Array.isArray(item) ? [at] : []));
+			const part = entry.part === undefined || parts.length === 0 ? undefined : parts[entry.part % parts.length];
+			const data = part === undefined ? before.data : (before.data[part] as DataTuple);
+			steps.push(part === undefined ? { data, source: "result" } : { data, source: "result", part });
+			continue;
+		}
+		const data = entry.source === "elsewhere" ? tupleData(before.data) : [...before.data];
+		UNORDERED_DATA.add(data);
+		steps.push({ data, source: entry.source });
+	}
+	return { steps };
+}
+
+interface MarkExpected {
+	/** For each step, the structural key of its data. */
+	keys: Array<string>;
+	/** For each step, whether its top is an unordered array. */
+	unorderedTop: Array<boolean>;
+	/** For each step, whether a tuple sits inside it, below its top. */
+	nestedTuple: Array<boolean>;
+	/** The canonical value owed for each step: each unordered array in the order its multiset was first seen. */
 	values: Array<unknown>;
-	/** For each hash, the earlier hashes with the same members as a multiset. */
-	sameMembers: Array<Array<number>>;
-	/** For each hash, the earlier hashes with the same items in the same order. */
-	sameOrder: Array<Array<number>>;
 }
 
 // First seen is a walk in input order: children before their parent, left to
-// right, as each tuple is canonicalized. A multiset seen before, nested or at
-// top level, keeps the order it was first seen in.
-function orderModel(history: OrderHistory): OrderExpected {
-	const sortArrays = history.sortArrays === true;
+// right, as each array is canonicalized. A multiset seen before, nested or at
+// the top, keeps the order it was first seen in. A tuple keeps its own order.
+function markModel(plan: MarkPlan): MarkExpected {
 	const firstSeen = new Map<string, unknown>();
-	const canonical = (value: unknown): unknown => {
+	const canonical = (value: Data): unknown => {
 		if (!Array.isArray(value)) return value;
 		const items = value.map(canonical);
-		if (!sortArrays) return items;
-		const members = structuralKey(items, true);
-		if (!firstSeen.has(members)) firstSeen.set(members, items);
-		return firstSeen.get(members);
+		if (!isUnorderedData(value)) return items;
+		const key = structuralKey(value);
+		if (!firstSeen.has(key)) firstSeen.set(key, items);
+		return firstSeen.get(key);
 	};
-	const earlierWith = (key: (tuple: OrderTuple) => string) =>
-		history.tuples.map((tuple, index) =>
-			history.tuples.slice(0, index).flatMap((earlier, at) => (key(earlier) === key(tuple) ? [at] : [])),
-		);
 	return {
-		sortArrays,
-		values: history.tuples.map(canonical),
-		sameMembers: earlierWith((tuple) => structuralKey(tuple, true)),
-		sameOrder: earlierWith((tuple) => structuralKey(tuple, false)),
+		keys: plan.steps.map((step) => structuralKey(step.data)),
+		unorderedTop: plan.steps.map((step) => isUnorderedData(step.data)),
+		nestedTuple: plan.steps.map((step) =>
+			step.data.some(function holdsTuple(item: Data): boolean {
+				return Array.isArray(item) && (!isUnorderedData(item) || item.some(holdsTuple));
+			}),
+		),
+		values: plan.steps.map((step) => canonical(step.data)),
 	};
 }
 
-interface OrderObservation {
+interface MarkObservation {
 	step: number;
 	error?: string;
 	sameAs?: Array<number>;
 	value?: unknown;
+	/** Whether every unordered call of the step returned its argument. */
+	returnsInput?: boolean;
+	/** Whether every array passed to unordered kept its items. */
+	keepsItems?: boolean;
+	/** Whether a second instance returns for the input what it returns for a copy of it whose arrays went through no unordered. */
+	tupleElsewhere?: boolean;
+	/** For a result step: what unordered did with the result, "TypeError", "returned" or the other error it threw. */
+	refused?: string;
+	/** For a result step: whether the fingerprint of the state that `ref` exposes is the one from before the unordered call. */
+	stateKept?: boolean;
+	/** For a result step: whether æ returns the marked result itself. */
+	selfKept?: boolean;
+	/** For a result step: whether æ([r]) is æ of a fresh equal input. */
+	nestKept?: boolean;
+	/** For a result step: whether æ(v, p), with p the result that holds r and v equal to p plus one more item, is æ(v). */
+	hintKept?: boolean;
 }
 
-function orderDriver(history: OrderHistory, observe: (checkpoint: string, value: unknown) => void): void {
-	const options: CreateOptions = {};
-	if (history.sortArrays !== undefined) options.sortArrays = history.sortArrays;
-	const [æ] = createHaesh(options);
-	const held: Array<unknown> = [];
-	history.tuples.forEach((tuple, step) => {
+function plainCopy(value: unknown): unknown {
+	return Array.isArray(value) ? value.map(plainCopy) : value;
+}
+
+function markDriver(plan: MarkPlan, observe: (checkpoint: string, value: unknown) => void): void {
+	let state: State | undefined;
+	const [æ, , unordered] = createHaesh({
+		ref: (exposed) => {
+			state = exposed;
+		},
+	});
+	const [elsewhere] = createHaesh();
+	const fingerprint = () => fingerprintOf(state as State);
+	const rebuild = (value: Data): unknown => {
+		if (!Array.isArray(value)) return value;
+		const items = value.map(rebuild);
+		return isUnorderedData(value) ? unordered(items) : items;
+	};
+	const refuse = (index: number, step: MarkStep): { observation: MarkObservation; result: unknown } => {
+		const parent = results[index - 1] as Array<unknown>;
+		const target = (step.part === undefined ? parent : parent[step.part]) as Array<unknown>;
+		const before = fingerprint();
+		let refused = "returned";
 		try {
-			const input = tuple.map((item) => (Array.isArray(item) ? [...item] : item));
-			const result: unknown = æ(input as ArrayValue);
-			observe("hash", {
-				step,
-				sameAs: held.flatMap((earlier, at) => (earlier === result ? [at] : [])),
-				value: snapshot(result),
-			} satisfies OrderObservation);
-			held.push(result);
+			unordered(target);
 		} catch (error) {
-			observe("hash", { step, error: messageOf(error) } satisfies OrderObservation);
-			held.push(undefined);
+			refused = error instanceof TypeError ? "TypeError" : messageOf(error);
+		}
+		const stateKept = fingerprint() === before;
+		const result: unknown = æ(target as ArrayValue);
+		const grown = () => [...(rebuild(plan.steps[index - 1].data) as Array<unknown>), "x"] as ArrayValue;
+		const observation: MarkObservation = {
+			step: index,
+			sameAs: results.slice(0, index).flatMap((earlier, at) => (earlier === result ? [at] : [])),
+			value: snapshot(result),
+			returnsInput: true,
+			keepsItems: true,
+			tupleElsewhere: elsewhere(plainCopy(target) as ArrayValue) === elsewhere(target as ArrayValue),
+			refused,
+			stateKept,
+			selfKept: result === target,
+			nestKept: æ([target] as ArrayValue) === æ([rebuild(step.data)] as ArrayValue),
+			hintKept: æ(grown(), parent as ArrayValue) === æ(grown()),
+		};
+		return { observation, result };
+	};
+	const markedInput = (index: number, step: MarkStep): Array<unknown> => {
+		if (step.source === "elsewhere") return elsewhere(tupleData(step.data) as ArrayValue) as Array<unknown>;
+		return (inputs[index - 1] as Array<unknown> | undefined) ?? (rebuild(step.data) as Array<unknown>);
+	};
+	const inputs: Array<unknown> = [];
+	const results: Array<unknown> = [];
+	plan.steps.forEach((step, index) => {
+		let returnsInput = true;
+		let keepsItems = true;
+		const mark = (array: Array<unknown>): Array<unknown> => {
+			const before = structuralKey([...array]);
+			returnsInput &&= unordered(array) === array;
+			keepsItems &&= structuralKey([...array]) === before;
+			return array;
+		};
+		const build = (value: Data): unknown => {
+			if (!Array.isArray(value)) return value;
+			const items = value.map(build);
+			return isUnorderedData(value) ? mark(items) : items;
+		};
+		try {
+			if (step.source === "result") {
+				inputs.push(undefined);
+				const { observation, result } = refuse(index, step);
+				results.push(result);
+				observe("hash", observation);
+				return;
+			}
+			const input = step.source === "fresh" ? build(step.data) : mark(markedInput(index, step));
+			inputs.push(input);
+			const result: unknown = æ(input as ArrayValue);
+			results.push(result);
+			const tupleElsewhere = elsewhere(plainCopy(input) as ArrayValue) === elsewhere(input as ArrayValue);
+			observe("hash", {
+				step: index,
+				sameAs: results.slice(0, index).flatMap((earlier, at) => (earlier === result ? [at] : [])),
+				value: snapshot(result),
+				returnsInput,
+				keepsItems,
+				tupleElsewhere,
+			} satisfies MarkObservation);
+		} catch (error) {
+			observe("hash", { step: index, error: messageOf(error) } satisfies MarkObservation);
+			results.push(undefined);
 		}
 	});
 }
 
-const L11 = "sortArrays order";
+const U1 = "unordered arrays in any order";
+const U2 = "unordered arrays of other members differ";
+const U3 = "an unordered array is not its tuple";
+const U4 = "unordered returns its array unchanged";
+const U5 = "tuples stay ordered inside unordered arrays";
+const U6 = "unordered arrays keep the order first seen";
+const U8 = "the mark belongs to its instance";
+const U9 = "unordered refuses a result";
 
-function sameList(a: ReadonlyArray<number>, b: ReadonlyArray<number>): boolean {
-	return a.length === b.length && a.every((value, index) => value === b[index]);
+function markObservations(trace: ReadonlyArray<Observation>): Array<MarkObservation> {
+	return trace.filter((observation) => observation.checkpoint === "hash").map((observation) => observation.value as MarkObservation);
 }
 
-// Under sortArrays: one instance per multiset, in the order first seen. Off:
-// a tuple never shares an instance with an earlier tuple of the same members
-// in another order.
-function checkOrder(history: OrderHistory, trace: ReadonlyArray<Observation>, expected: OrderExpected): Verdict {
-	for (const observation of trace) {
-		if (observation.checkpoint !== "hash") continue;
-		const hash = observation.value as OrderObservation;
-		if (hash.sameAs === undefined) {
-			return violation("hash", `step ${hash.step} threw instead of returning an instance`, L11, {
-				actual: hash.error ?? null,
-				expected: "an instance",
+// Every U law owes a result for each step, so each check rejects a throw.
+function checkMarks(
+	law: string,
+	judge: (hash: MarkObservation, sameAs: Array<number>, expected: MarkExpected) => Verdict,
+): (plan: MarkPlan, trace: ReadonlyArray<Observation>, expected: MarkExpected) => Verdict {
+	return (plan, trace, expected) => {
+		for (const hash of markObservations(trace)) {
+			if (hash.sameAs === undefined) {
+				return violation("hash", `step ${hash.step} threw instead of returning a canonical value`, law, {
+					actual: hash.error ?? null,
+					expected: "a canonical value",
+				});
+			}
+			const verdict = judge(hash, hash.sameAs, expected);
+			if (verdict !== pass) return verdict;
+		}
+		return pass;
+	};
+}
+
+function earlierSteps(step: number, keep: (earlier: number) => boolean): Array<number> {
+	return Array.from({ length: step }, (_, at) => at).filter(keep);
+}
+
+const checkAnyOrder = checkMarks(U1, (hash, sameAs, expected) => {
+	if (!expected.unorderedTop[hash.step]) return pass;
+	const owed = earlierSteps(hash.step, (at) => expected.unorderedTop[at] && expected.keys[at] === expected.keys[hash.step]);
+	const missing = owed.filter((at) => !sameAs.includes(at));
+	return missing.length === 0
+		? pass
+		: violation("hash", `step ${hash.step} holds the members of step ${missing[0]}, but æ returned another reference`, U1, {
+				actual: sameAs,
+				expected: owed,
 			});
-		}
-		if (expected.sortArrays) {
-			if (!sameList(hash.sameAs, expected.sameMembers[hash.step])) {
-				return violation("hash", `under sortArrays, step ${hash.step} is not the one instance of its multiset`, L11, {
-					actual: hash.sameAs,
-					expected: expected.sameMembers[hash.step],
-				});
-			}
-			if (structuralKey(hash.value, false) !== structuralKey(expected.values[hash.step], false)) {
-				return violation("hash", `under sortArrays, step ${hash.step} does not keep the order first seen`, L11, {
-					actual: hash.value,
-					expected: expected.values[hash.step],
-				});
-			}
-			continue;
-		}
-		const reordered = hash.sameAs.filter((at) => !expected.sameOrder[hash.step].includes(at));
-		if (reordered.length > 0) {
-			return violation(
-				"hash",
-				`without sortArrays, step ${hash.step} shares an instance with step ${reordered[0]}, whose items are in another order`,
-				L11,
-				{ actual: hash.sameAs, expected: expected.sameOrder[hash.step] },
-			);
-		}
-	}
-	return pass;
+});
+
+const checkOtherMembers = checkMarks(U2, (hash, sameAs, expected) => {
+	if (!expected.unorderedTop[hash.step]) return pass;
+	const wrong = sameAs.filter((at) => expected.unorderedTop[at] && expected.keys[at] !== expected.keys[hash.step]);
+	return wrong.length === 0
+		? pass
+		: violation("hash", `step ${hash.step} shares the reference of step ${wrong[0]}, whose members differ`, U2, {
+				actual: sameAs,
+				expected: [],
+			});
+});
+
+const checkNotTuple = checkMarks(U3, (hash, sameAs, expected) => {
+	const wrong = sameAs.filter((at) => expected.unorderedTop[at] !== expected.unorderedTop[hash.step]);
+	return wrong.length === 0
+		? pass
+		: violation("hash", `step ${hash.step} shares the reference of step ${wrong[0]}, one a tuple and the other unordered`, U3, {
+				actual: sameAs,
+				expected: [],
+			});
+});
+
+const checkReturnsInput = checkMarks(U4, (hash) =>
+	hash.returnsInput === true && hash.keepsItems === true
+		? pass
+		: violation("hash", `at step ${hash.step} unordered did not return its array unchanged`, U4, {
+				actual: { returnsInput: hash.returnsInput, keepsItems: hash.keepsItems },
+				expected: { returnsInput: true, keepsItems: true },
+			}),
+);
+
+const checkNestedTuples = checkMarks(U5, (hash, sameAs, expected) => {
+	if (expected.unorderedTop[hash.step] && !expected.nestedTuple[hash.step]) return pass;
+	const owed = earlierSteps(hash.step, (at) => expected.keys[at] === expected.keys[hash.step]);
+	const sameKind = (at: number) => expected.unorderedTop[at] === expected.unorderedTop[hash.step];
+	const wrong = sameAs.filter((at) => sameKind(at) && !owed.includes(at));
+	const missing = owed.filter((at) => !sameAs.includes(at));
+	return wrong.length === 0 && missing.length === 0
+		? pass
+		: violation("hash", `step ${hash.step} holds a tuple, but æ did not compare it in order`, U5, {
+				actual: sameAs,
+				expected: owed,
+			});
+});
+
+const checkFirstSeen = checkMarks(U6, (hash, sameAs, expected) =>
+	structuralKey(hash.value) === structuralKey(expected.values[hash.step])
+		? pass
+		: violation("hash", `step ${hash.step} does not keep the order first seen`, U6, {
+				actual: hash.value,
+				expected: expected.values[hash.step],
+			}),
+);
+
+const checkRefusesResults = checkMarks(U9, (hash) => {
+	if (hash.refused === undefined) return pass;
+	const actual = {
+		refused: hash.refused,
+		stateKept: hash.stateKept,
+		selfKept: hash.selfKept,
+		nestKept: hash.nestKept,
+		hintKept: hash.hintKept,
+	};
+	const expected = { refused: "TypeError", stateKept: true, selfKept: true, nestKept: true, hintKept: true };
+	return JSON.stringify(actual) === JSON.stringify(expected)
+		? pass
+		: violation("hash", `at step ${hash.step} unordered did not refuse a result, or the refusal changed the instance`, U9, {
+				actual,
+				expected,
+			});
+});
+
+const checkMarkOwner = checkMarks(U8, (hash) =>
+	hash.tupleElsewhere === true
+		? pass
+		: violation("hash", `at step ${hash.step} a second instance did not hash the input as a tuple`, U8, {
+				actual: hash.tupleElsewhere ?? null,
+				expected: true,
+			}),
+);
+
+const REORDERED = "unordered arrays of the same members in another order";
+const OTHER_COUNTS = "unordered arrays of the same items in other counts";
+const TUPLE_BESIDE = "a tuple and an unordered array of the same items";
+const MARKED_AFTER = "an input marked after it was hashed";
+const CANONICAL_MARKED = "a result marked";
+const NESTED_RESULT_MARKED = "a nested array of a result marked";
+const ELSEWHERE_MARKED = "a result of a second instance marked";
+const TUPLE_INSIDE = "a tuple inside an unordered array";
+
+const MARK_STATES = [
+	REORDERED,
+	OTHER_COUNTS,
+	TUPLE_BESIDE,
+	MARKED_AFTER,
+	CANONICAL_MARKED,
+	NESTED_RESULT_MARKED,
+	ELSEWHERE_MARKED,
+	TUPLE_INSIDE,
+];
+
+function membersOf(data: DataTuple): string {
+	return data.map(structuralKey).sort().join(",");
 }
 
-const REORDERED = "same members in another order";
-const ORDER_SORTED = 'tuples ["x", "y"], [["y", "x"], 0] and [0, ["x", "y"]] under sortArrays';
-const ORDER_UNSORTED = 'tuples ["x", "y"] and ["y", "x"] with sortArrays false';
-const ORDER_PRIMITIVES = "pairs of numbers, NaN and booleans, each in both orders under sortArrays";
-const ORDER_OBJECTS = 'two nulls, nested tuples in both orders, then ["x", null] and ["x", ["y"]] under sortArrays';
+function distinctMembersOf(data: DataTuple): string {
+	return [...new Set(data.map(structuralKey))].sort().join(",");
+}
+
+function markReached(plan: MarkPlan, trace: ReadonlyArray<Observation>, expected: MarkExpected): Array<string> {
+	const states = new Set<string>();
+	plan.steps.forEach((step, index) => {
+		if (step.source === "input" && !expected.unorderedTop[index - 1]) states.add(MARKED_AFTER);
+		if (step.source === "result") states.add(step.part === undefined ? CANONICAL_MARKED : NESTED_RESULT_MARKED);
+		if (step.source === "elsewhere") states.add(ELSEWHERE_MARKED);
+		if (expected.unorderedTop[index] && expected.nestedTuple[index]) states.add(TUPLE_INSIDE);
+		for (let at = 0; at < index; at++) {
+			const earlier = plan.steps[at].data;
+			const both = expected.unorderedTop[at] && expected.unorderedTop[index];
+			const sameKey = expected.keys[at] === expected.keys[index];
+			if (both && sameKey && structuralKey([...earlier]) !== structuralKey([...step.data])) states.add(REORDERED);
+			if (both && !sameKey && distinctMembersOf(earlier) === distinctMembersOf(step.data)) states.add(OTHER_COUNTS);
+			if (expected.unorderedTop[at] !== expected.unorderedTop[index] && membersOf(earlier) === membersOf(step.data)) {
+				states.add(TUPLE_BESIDE);
+			}
+		}
+	});
+	return [...states];
+}
+
+const MARK_REORDERED = 'unordered ["x", "y"], [unordered ["y", "x"], 0] and [0, unordered ["x", "y"]]';
+const MARK_COUNTS = 'unordered ["x", "x", "y"] and ["x", "y", "y"], [null, null] and [null]';
+const MARK_BESIDE = 'tuples ["x", "y"] and [], then unordered ["y", "x"] and []';
+const MARK_AFTER = 'tuple ["x", "y"] hashed, its input marked; tuple ["y", "x"] hashed, its result marked';
+const MARK_INSIDE = 'unordered [["x", "y"]], [["y", "x"]] and [["x", "y"], unordered ["y", "x"]], [unordered ["x", "y"], ["x", "y"]]';
+const MARK_PRIMITIVES = "unordered pairs of numbers, NaN and booleans, each in both orders, beside their tuples";
+const MARK_OBJECTS = 'unordered: two nulls, nested arrays in both orders, then ["x", null] and ["x", ["y"]]';
+const MARK_RESULTS = 'results marked: the unordered part of [unordered ["x", "y"], 0], the tuple part of [["x", "y"], 0], then ["x", "y"] itself';
+const MARK_ELSEWHERE = 'results of a second instance marked: ["x", "y"], then [unordered ["x"], 1] whose part stays a tuple';
+
+const fresh = (items: Array<Leaf | MarkArray>): MarkEntry => ({ array: { items, unordered: true }, source: "fresh" });
+const freshTuple = (items: Array<Leaf | MarkArray>): MarkEntry => ({ array: { items }, source: "fresh" });
+const inner = (items: Array<Leaf>): MarkArray => ({ items, unordered: true });
+
+const markHistories = {
+	arbitrary: markArbitrary,
+	states: MARK_STATES,
+	runs: ORACLE_RUNS,
+	fixedSeeds: [20261209],
+	bases: 1,
+	constructed: [
+		{
+			name: MARK_REORDERED,
+			enters: [REORDERED],
+			build: (): MarkHistory => ({
+				entries: [fresh(["x", "y"]), fresh([inner(["y", "x"]), 0]), fresh([0, inner(["x", "y"])])],
+			}),
+		},
+		{
+			name: MARK_COUNTS,
+			enters: [OTHER_COUNTS],
+			build: (): MarkHistory => ({
+				entries: [fresh(["x", "x", "y"]), fresh(["x", "y", "y"]), fresh([null, null]), fresh([null])],
+			}),
+		},
+		{
+			name: MARK_BESIDE,
+			enters: [TUPLE_BESIDE],
+			build: (): MarkHistory => ({
+				entries: [freshTuple(["x", "y"]), freshTuple([]), fresh(["y", "x"]), fresh([])],
+			}),
+		},
+		{
+			name: MARK_AFTER,
+			enters: [MARKED_AFTER, CANONICAL_MARKED, TUPLE_BESIDE],
+			build: (): MarkHistory => ({
+				entries: [
+					freshTuple(["x", "y"]),
+					{ array: { items: [] }, source: "input" },
+					freshTuple(["y", "x"]),
+					{ array: { items: [] }, source: "result" },
+					freshTuple(["y", "x"]),
+				],
+			}),
+		},
+		{
+			name: MARK_INSIDE,
+			enters: [TUPLE_INSIDE],
+			build: (): MarkHistory => ({
+				entries: [
+					fresh([{ items: ["x", "y"] }]),
+					fresh([{ items: ["y", "x"] }]),
+					fresh([{ items: ["x", "y"] }, inner(["y", "x"])]),
+					fresh([inner(["x", "y"]), { items: ["x", "y"] }]),
+				],
+			}),
+		},
+		{
+			name: MARK_PRIMITIVES,
+			enters: [REORDERED, TUPLE_BESIDE],
+			build: (): MarkHistory => ({
+				entries: [
+					fresh([0, 1]),
+					fresh([1, 0]),
+					fresh([Number.NaN, 0]),
+					fresh([0, Number.NaN]),
+					fresh([true, false]),
+					freshTuple([false, true]),
+				],
+			}),
+		},
+		{
+			name: MARK_RESULTS,
+			enters: [CANONICAL_MARKED, NESTED_RESULT_MARKED],
+			build: (): MarkHistory => ({
+				entries: [
+					freshTuple([inner(["x", "y"]), 0]),
+					{ array: { items: [] }, source: "result", part: 0 },
+					freshTuple([{ items: ["x", "y"] }, 0]),
+					{ array: { items: [] }, source: "result", part: 0 },
+					{ array: { items: [] }, source: "result" },
+					fresh(["y", "x"]),
+				],
+			}),
+		},
+		{
+			name: MARK_ELSEWHERE,
+			enters: [ELSEWHERE_MARKED, TUPLE_BESIDE],
+			build: (): MarkHistory => ({
+				entries: [
+					freshTuple(["x", "y"]),
+					{ array: { items: [] }, source: "elsewhere" },
+					fresh(["y", "x"]),
+					freshTuple([inner(["x"]), 1]),
+					{ array: { items: [] }, source: "elsewhere" },
+					fresh([1, { items: ["x"] }]),
+				],
+			}),
+		},
+		{
+			name: MARK_OBJECTS,
+			enters: [REORDERED],
+			build: (): MarkHistory => ({
+				entries: [
+					fresh([null, null]),
+					fresh([inner(["x"]), inner(["y"])]),
+					fresh([inner(["y"]), inner(["x"])]),
+					fresh(["x", null]),
+					fresh(["x", inner(["y"])]),
+				],
+			}),
+		},
+	],
+};
+
+const MARK_AUTHORITY =
+	"Decision by Martin Adamko (GitHub attitude), 2026-12-13: createHaesh returns unordered as the third item of its tuple; an array passed through it is a multiset for that instance, equal when it holds the same members the same number of times; the mark is part of the value, shallow, and the result keeps the first-seen order. Every other array stays a tuple (README.md:9).";
+const MARK_LIMITS =
+	"One instance per history, every result held, so first seen is never forgotten; no gc or destroy(). Arrays of strings, numbers with NaN, a bigint, booleans, null and undefined, nested one level. Records, functions, -0 and hook leaves are not generated here; unordered arrays with records and the other kinds are in the shared histories, and with hook leaves in the leaf hook histories. A step marks the result of the step before, a nested array of it, or a result of a second instance; it marks no older result.";
+
+function corruptMark(
+	trace: ReadonlyArray<Observation>,
+	step: number,
+	change: (hash: MarkObservation) => MarkObservation,
+): ReadonlyArray<Observation> {
+	return trace.map((observation) =>
+		observation.checkpoint === "hash" && (observation.value as MarkObservation).step === step
+			? { checkpoint: "hash", value: change(observation.value as MarkObservation) }
+			: observation,
+	);
+}
+
+const markShared = {
+	owns: ["src/index.ts#createHaesh"],
+	work: { ratio: 1.02 },
+	histories: markHistories,
+	resolve: resolveMarks,
+	model: markModel,
+	reached: markReached,
+	driver: markDriver,
+};
 
 oracleProperty({
-	owns: ["src/index.ts#createHaesh"],
-	id: "haesh-sort-arrays-order",
-	work: { ratio: 1.02 },
+	...markShared,
+	id: "haesh-unordered-any-order",
 	law: {
-		statement:
-			"With sortArrays on, for every two tuples with the same members as a multiset, æ returns one instance, whose item order is the order first seen. With sortArrays off or omitted, tuples with the same members in a different order give different instances.",
-		authority:
-			'README.md:40 ("Treat arrays as unordered multisets instead of ordered Tuples"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
-		limits:
-			"Tuples of strings, numbers with NaN, a bigint, booleans, null and undefined, nested one level. Every result is held, so first seen is never forgotten; no gc or destroy(). Records, functions, -0 and hook leaves are not generated here; sorted tuples with hook leaves are in the leaf hook histories.",
+		statement: "For every array a and every reordering p of a, æ(unordered(a)) === æ(unordered(p)).",
+		authority: MARK_AUTHORITY,
+		limits: MARK_LIMITS,
 	},
-	histories: {
-		arbitrary: fc.record({
-			sortArrays: fc.constantFrom(true, false, undefined),
-			tuples: fc.array(orderTuple, { minLength: 1, maxLength: 6 }),
-		}),
-		states: [REORDERED],
-		runs: ORACLE_RUNS,
-		fixedSeeds: [20261209],
-		bases: 1,
-		constructed: [
-			{
-				name: ORDER_SORTED,
-				enters: [REORDERED],
-				build: (): OrderHistory => ({
-					sortArrays: true,
-					tuples: [["x", "y"], [["y", "x"], 0], [0, ["x", "y"]]],
-				}),
-			},
-			{
-				name: ORDER_UNSORTED,
-				enters: [REORDERED],
-				build: (): OrderHistory => ({ sortArrays: false, tuples: [["x", "y"], ["y", "x"]] }),
-			},
-			{
-				name: ORDER_PRIMITIVES,
-				enters: [REORDERED],
-				build: (): OrderHistory => ({
-					sortArrays: true,
-					tuples: [[0, 1], [1, 0], [Number.NaN, 0], [0, Number.NaN], [true, false], [false, true]],
-				}),
-			},
-			{
-				name: ORDER_OBJECTS,
-				enters: [REORDERED],
-				build: (): OrderHistory => ({
-					sortArrays: true,
-					tuples: [[null, null], [["x"], ["y"]], [["y"], ["x"]], ["x", null], ["x", ["y"]]],
-				}),
-			},
-		],
-	},
-	model: orderModel,
-	reached: (history: OrderHistory, trace, expected: OrderExpected) =>
-		expected.sameMembers.some((earlier, index) => earlier.some((at) => !expected.sameOrder[index].includes(at)))
-			? [REORDERED]
-			: [],
-	driver: orderDriver,
-	check: checkOrder,
+	check: checkAnyOrder,
 	calibrations: [
 		{
-			name: "under sortArrays the canonical tuple takes the latest order",
-			law: L11,
-			history: { constructed: ORDER_SORTED },
-			corrupt: (trace) =>
-				trace.map((observation) =>
-					observation.checkpoint === "hash" && (observation.value as OrderObservation).step === 2
-						? { checkpoint: "hash", value: { ...(observation.value as OrderObservation), value: [0, ["x", "y"]] } }
-						: observation,
-				),
+			name: "a reordered unordered array gets a new reference",
+			law: U1,
+			history: { constructed: MARK_REORDERED },
+			corrupt: (trace) => corruptMark(trace, 2, (hash) => ({ ...hash, sameAs: [] })),
+		},
+	],
+});
+
+oracleProperty({
+	...markShared,
+	id: "haesh-unordered-other-members",
+	law: {
+		statement:
+			"For every two arrays a, b that do not hold the same members the same number of times, æ(unordered(a)) !== æ(unordered(b)).",
+		authority: MARK_AUTHORITY,
+		limits: MARK_LIMITS,
+	},
+	check: checkOtherMembers,
+	calibrations: [
+		{
+			name: 'unordered ["x", "y", "y"] shares the reference of ["x", "x", "y"]',
+			law: U2,
+			history: { constructed: MARK_COUNTS },
+			corrupt: (trace) => corruptMark(trace, 1, (hash) => ({ ...hash, sameAs: [0] })),
+		},
+	],
+});
+
+oracleProperty({
+	...markShared,
+	id: "haesh-unordered-not-its-tuple",
+	law: {
+		statement: "For every array a, æ(unordered(a)) !== æ([...a]), the empty array included.",
+		authority: MARK_AUTHORITY,
+		limits: `${MARK_LIMITS} An input passed to æ before it went through unordered, and a canonical tuple passed through unordered, are both in the domain.`,
+	},
+	check: checkNotTuple,
+	calibrations: [
+		{
+			name: "the unordered empty array shares the reference of the empty tuple",
+			law: U3,
+			history: { constructed: MARK_BESIDE },
+			corrupt: (trace) => corruptMark(trace, 3, (hash) => ({ ...hash, sameAs: [1] })),
+		},
+	],
+});
+
+oracleProperty({
+	...markShared,
+	id: "haesh-unordered-returns-its-array",
+	law: {
+		statement: "For every array a that is not a result of this instance, unordered(a) returns a itself and does not change it.",
+		authority: MARK_AUTHORITY,
+		limits: `${MARK_LIMITS} "Does not change it" is observed as the same items in the same order; extra own properties and frozenness are not compared.`,
+	},
+	check: checkReturnsInput,
+	calibrations: [
+		{
+			name: "unordered returns a copy",
+			law: U4,
+			history: { constructed: MARK_AFTER },
+			corrupt: (trace) => corruptMark(trace, 1, (hash) => ({ ...hash, returnsInput: false })),
 		},
 		{
-			name: "under sortArrays a tuple throws",
-			law: L11,
-			history: { constructed: ORDER_OBJECTS },
-			corrupt: (trace) =>
-				trace.map((observation) =>
-					observation.checkpoint === "hash" && (observation.value as OrderObservation).step === 0
-						? { checkpoint: "hash", value: { step: 0, error: "TypeError" } }
-						: observation,
-				),
+			name: "unordered sorts its array",
+			law: U4,
+			history: { constructed: MARK_BESIDE },
+			corrupt: (trace) => corruptMark(trace, 2, (hash) => ({ ...hash, keepsItems: false })),
+		},
+	],
+});
+
+oracleProperty({
+	...markShared,
+	id: "haesh-unordered-refuses-results",
+	law: {
+		statement:
+			"For every array that is a result of this instance, at the top of a result or nested in one, unordered throws a TypeError, and the instance state and later results do not change.",
+		authority:
+			"Decision by Martin Adamko (GitHub attitude), 2026-12-13: unordered throws a TypeError for a result of this instance and changes no state; the caller copies first, unordered([...result]).",
+		limits: `${MARK_LIMITS} The state is the fingerprint of the node table and leaf_key_Map that ref exposes. Later results are judged on the marked result itself: æ(r), æ([r]), and æ(v, p) where p holds r and v adds one item, each against the same call on a fresh equal input; the later steps are judged by the other unordered laws.`,
+	},
+	check: checkRefusesResults,
+	calibrations: [
+		{
+			name: "unordered returns a nested result",
+			law: U9,
+			history: { constructed: MARK_RESULTS },
+			corrupt: (trace) => corruptMark(trace, 3, (hash) => ({ ...hash, refused: "returned" })),
 		},
 		{
-			name: "without sortArrays a reordered tuple shares the instance",
-			law: L11,
-			history: { constructed: ORDER_UNSORTED },
-			corrupt: (trace) =>
-				trace.map((observation) =>
-					observation.checkpoint === "hash" && (observation.value as OrderObservation).step === 1
-						? { checkpoint: "hash", value: { ...(observation.value as OrderObservation), sameAs: [0] } }
-						: observation,
-				),
+			name: "a marked result changes æ(v, p) for a parent p",
+			law: U9,
+			history: { constructed: MARK_RESULTS },
+			corrupt: (trace) => corruptMark(trace, 3, (hash) => ({ ...hash, hintKept: false })),
+		},
+		{
+			name: "the refusal leaves a node behind",
+			law: U9,
+			history: { constructed: MARK_RESULTS },
+			corrupt: (trace) => corruptMark(trace, 4, (hash) => ({ ...hash, stateKept: false })),
+		},
+	],
+});
+
+oracleProperty({
+	...markShared,
+	id: "haesh-unordered-is-shallow",
+	law: {
+		statement:
+			"For every array that did not go through unordered, the tuple laws hold, also inside an unordered array: it equals another only with the same items in the same order.",
+		authority: MARK_AUTHORITY,
+		limits: `${MARK_LIMITS} Judged on each step whose top is a tuple or holds a tuple, against earlier steps whose top is of the same kind.`,
+	},
+	check: checkNestedTuples,
+	calibrations: [
+		{
+			name: 'unordered [["y", "x"]] shares the reference of [["x", "y"]]',
+			law: U5,
+			history: { constructed: MARK_INSIDE },
+			corrupt: (trace) => corruptMark(trace, 1, (hash) => ({ ...hash, sameAs: [0] })),
+		},
+	],
+});
+
+oracleProperty({
+	...markShared,
+	id: "haesh-unordered-first-seen-order",
+	law: {
+		statement:
+			"For every array passed through unordered, the result keeps the order of the first equal input this instance saw, nested occurrences included.",
+		authority: MARK_AUTHORITY,
+		limits: MARK_LIMITS,
+	},
+	check: checkFirstSeen,
+	calibrations: [
+		{
+			name: "the canonical unordered array takes the latest order",
+			law: U6,
+			history: { constructed: MARK_REORDERED },
+			corrupt: (trace) => corruptMark(trace, 2, (hash) => ({ ...hash, value: [0, ["x", "y"]] })),
+		},
+		{
+			name: "an unordered array throws",
+			law: U6,
+			history: { constructed: MARK_OBJECTS },
+			corrupt: (trace) => corruptMark(trace, 0, () => ({ step: 0, error: "TypeError" })),
+		},
+	],
+});
+
+oracleProperty({
+	...markShared,
+	id: "haesh-unordered-mark-per-instance",
+	law: {
+		statement: "For every array marked only by instance A, instance B hashes it as a plain tuple.",
+		authority:
+			"Decision by Martin Adamko (GitHub attitude), 2026-12-13: an array marked only by the unordered of instance A is a plain tuple for instance B.",
+		limits: `${MARK_LIMITS} B is a second instance with default options, created beside A; it hashes each input after A did, and a copy of it whose arrays went through no unordered.`,
+	},
+	check: checkMarkOwner,
+	calibrations: [
+		{
+			name: "a second instance hashes an array marked by the first as unordered",
+			law: U8,
+			history: { constructed: MARK_REORDERED },
+			corrupt: (trace) => corruptMark(trace, 1, (hash) => ({ ...hash, tupleElsewhere: false })),
 		},
 	],
 });
@@ -3400,8 +4137,8 @@ type HookCommand = HookHashCommand | DropCommand | GcCommand | CollectCommand | 
 interface HookHistory {
 	/** undefined omits the option, so the default applies (README.md:35-38). */
 	freeze: boolean | undefined;
-	/** Under sortArrays, resolveHook puts the items of every tuple in one order, so the model keeps tuples ordered. */
-	sortArrays: boolean;
+	/** Every tuple goes through the instance's unordered; resolveHook then puts its items in one order, so the model keeps tuples ordered. */
+	unordered: boolean;
 	pool: Array<HookTop>;
 	commands: Array<HookCommand>;
 }
@@ -3465,7 +4202,7 @@ const hookArbitrary: fc.Arbitrary<HookHistory> = fc.record({
 	freeze: fc.constantFrom(false, true, undefined),
 	pool: fc.array(fc.oneof(hookRecordOf(hookInner), hookTupleOf(hookInner)), { minLength: 1, maxLength: 4 }),
 	commands: fc.array(hookCommand, { maxLength: 8 }),
-	sortArrays: fc.boolean(),
+	unordered: fc.boolean(),
 });
 
 interface HookHashStep {
@@ -3478,13 +4215,13 @@ type HookStep = HookHashStep | DropStep | GcCommand | CollectCommand | DestroyCo
 
 interface HookPlan {
 	freeze: boolean | undefined;
-	sortArrays: boolean;
+	unordered: boolean;
 	steps: Array<HookStep>;
 }
 
 function orderKeyOf(value: HookData): string {
 	if (isAtom(value)) return isKept(value) ? hookKeyOf(value, `${variantOf(value)}#${value.instance}`) : value.kind;
-	if (typeof value !== "object" || value === null) return structuralKey(value, false);
+	if (typeof value !== "object" || value === null) return structuralKey(value);
 	const parts = childrenOf(value).map(([name, child]) => `${JSON.stringify(name)}:${orderKeyOf(child)}`);
 	return value.kind === "tuple" ? `tuple[${parts.join(",")}]` : `record{${parts.join(",")}}`;
 }
@@ -3508,7 +4245,7 @@ function resolveHook(history: HookHistory): HookPlan {
 		switch (entry.kind) {
 			case "hash": {
 				const pooled = history.pool[entry.item % history.pool.length];
-				const data = history.sortArrays ? inOneOrder(pooled) : pooled;
+				const data = history.unordered ? inOneOrder(pooled) : pooled;
 				held.push({ step: steps.length, data, order: entry.order, epoch });
 				steps.push({ kind: "hash", data, order: entry.order });
 				break;
@@ -3532,7 +4269,7 @@ function resolveHook(history: HookHistory): HookPlan {
 	for (const { data, order } of held.filter((result) => result.epoch === epoch)) {
 		steps.push({ kind: "hash", data, order: order + 1 });
 	}
-	return { freeze: history.freeze, sortArrays: history.sortArrays, steps };
+	return { freeze: history.freeze, unordered: history.unordered, steps };
 }
 
 function isAtom(value: HookData): value is HookAtom {
@@ -3597,7 +4334,7 @@ function hookKeyOf(atom: KeptAtom, id: string): string {
 
 function hookStructuralKey(value: HookData, step: number, path = ""): string {
 	if (isAtom(value)) return isKept(value) ? hookKeyOf(value, instanceIdOf(value, step, path)) : value.kind;
-	if (typeof value !== "object" || value === null) return structuralKey(value, false);
+	if (typeof value !== "object" || value === null) return structuralKey(value);
 	const parts = childrenOf(value).map(
 		([name, child]) => `${JSON.stringify(name)}:${hookStructuralKey(child, step, childPath(path, name))}`,
 	);
@@ -3718,7 +4455,7 @@ function hookModel(plan: HookPlan): HookExpected {
 						reach.add(KEY_SHARED);
 						sharedFrom.set(hookKey, holder[0]);
 						const first = holder[1].sharedFrom.get(hookKey);
-						const sorted = plan.sortArrays && holder[1].data.kind === "tuple" && holder[1].data.items.length > 1;
+						const sorted = plan.unordered && holder[1].data.kind === "tuple" && holder[1].data.items.length > 1;
 						if (sorted && first !== undefined && !held.has(first)) reach.add(SORTED_KEY_OUTLIVED);
 						return { path, sameAs: { step: holder[0], path: holder[1].keyPaths.get(hookKey) as string } };
 					}
@@ -3820,6 +4557,8 @@ interface HookObservation {
 
 interface HookRun {
 	run: Run;
+	/** Every tuple goes through the instance's unordered. */
+	marked: boolean;
 	state: State;
 	pooled: Map<string, object>;
 	names: WeakMap<object, string>;
@@ -3841,7 +4580,10 @@ function hookInput(hook: HookRun, data: HookData, step: number, order: number, p
 	const children = childrenOf(data).map(
 		([name, child]): [string, unknown] => [name, hookInput(hook, child, step, order, childPath(path, name))],
 	);
-	if (data.kind === "tuple") return children.map(([, value]) => value);
+	if (data.kind === "tuple") {
+		const items = children.map(([, value]) => value);
+		return hook.marked ? hook.run.unordered(items) : items;
+	}
 	const record: Record<string, unknown> = {};
 	for (const [name, value] of rotate(children, order)) record[name] = value;
 	return record;
@@ -3931,8 +4673,7 @@ async function hookDriver(
 			},
 		};
 		if (plan.freeze !== undefined) options.freeze = plan.freeze;
-		options.sortArrays = plan.sortArrays;
-		const [æ, destroy] = createHaesh(options);
+		const [æ, destroy, unordered] = createHaesh(options);
 		reenter = () => {
 			æ({ inner: 1 });
 		};
@@ -3940,7 +4681,7 @@ async function hookDriver(
 		const collected: Array<number> = [];
 		const run: Run = {
 			æ,
-			sortArrays: plan.sortArrays,
+			unordered,
 			held: new Map(),
 			inputs: new Map(),
 			weak: new Map(),
@@ -3950,7 +4691,7 @@ async function hookDriver(
 			returns: { epoch: 0, firstReturnedIn: new WeakMap() },
 			observe,
 		};
-		const hook: HookRun = { run, state: exposed, pooled: new Map(), names: new WeakMap(), inner };
+		const hook: HookRun = { run, marked: plan.unordered, state: exposed, pooled: new Map(), names: new WeakMap(), inner };
 		for (let index = 0; index < plan.steps.length; index++) {
 			const step = plan.steps[index];
 			switch (step.kind) {
@@ -4077,7 +4818,7 @@ const hookConstructed = [
 		enters: [KEY_BESIDE_PRIMITIVE],
 		build: (generated: HookHistory): HookHistory => ({
 			freeze: generated.freeze,
-			sortArrays: false,
+			unordered: false,
 			pool: [
 				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 0 }]] },
 				{ kind: "record", entries: [["a", 0]] },
@@ -4092,7 +4833,7 @@ const hookConstructed = [
 		enters: [KEY_SHARED, KEY_RESEEN, IDENTITY_APART],
 		build: (generated: HookHistory): HookHistory => ({
 			freeze: generated.freeze,
-			sortArrays: false,
+			unordered: false,
 			pool: [
 				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 0 }]] },
 				{
@@ -4134,7 +4875,7 @@ const hookConstructed = [
 		enters: [HOOK_THREW, OTHER_RETURNED, KEY_SHARED],
 		build: (generated: HookHistory): HookHistory => ({
 			freeze: generated.freeze,
-			sortArrays: false,
+			unordered: false,
 			pool: [
 				{
 					kind: "record",
@@ -4171,7 +4912,7 @@ const hookConstructed = [
 		enters: [KEY_AFTER_DESTROY, KEY_SHARED],
 		build: (generated: HookHistory): HookHistory => ({
 			freeze: generated.freeze,
-			sortArrays: false,
+			unordered: false,
 			pool: [
 				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 0 }]] },
 				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 1 }]] },
@@ -4184,7 +4925,7 @@ const hookConstructed = [
 		enters: [REENTERED],
 		build: (generated: HookHistory): HookHistory => ({
 			freeze: generated.freeze,
-			sortArrays: false,
+			unordered: false,
 			pool: [
 				{
 					kind: "record",
@@ -4206,7 +4947,7 @@ const hookConstructed = [
 		enters: [KEY_GONE_THREW, KEY_GONE_RETURNED, KEY_RESEEN],
 		build: (generated: HookHistory): HookHistory => ({
 			freeze: generated.freeze,
-			sortArrays: false,
+			unordered: false,
 			pool: [
 				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: "fresh" }]] },
 				{
@@ -4222,11 +4963,11 @@ const hookConstructed = [
 		}),
 	},
 	{
-		name: "under sortArrays a tuple shares a Date key with a record, the record is dropped and collected, the tuple is hashed again",
+		name: "an unordered tuple shares a Date key with a record, the record is dropped and collected, the tuple is hashed again",
 		enters: [SORTED_KEY_OUTLIVED, KEY_SHARED],
 		build: (generated: HookHistory): HookHistory => ({
 			freeze: generated.freeze,
-			sortArrays: true,
+			unordered: true,
 			pool: [
 				{ kind: "record", entries: [["a", { kind: "date", time: 0, instance: 0 }]] },
 				{ kind: "tuple", items: [{ kind: "date", time: 0, instance: 1 }, 0] },
@@ -4235,11 +4976,11 @@ const hookConstructed = [
 		}),
 	},
 	{
-		name: "under sortArrays a tuple holds a Box and Dates of two times, hashed twice",
+		name: "an unordered tuple holds a Box and Dates of two times, hashed twice",
 		enters: [KEY_SHARED],
 		build: (generated: HookHistory): HookHistory => ({
 			freeze: generated.freeze,
-			sortArrays: true,
+			unordered: true,
 			pool: [
 				{
 					kind: "tuple",
@@ -4315,9 +5056,9 @@ oracleProperty({
 		statement:
 			"For every leaf hook and every two inputs that are equal after each nested non-record object is replaced by its hook key, æ returns one reference, and each such position in the result holds the first instance seen for that key. When the hook returns the object, two different instances never match. When the hook throws or returns an object that is not the input, æ throws and the state that ref exposes is unchanged.",
 		authority:
-			"README.md:48-68 (leaf option). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: a hook key is tagged by its kind, so Date(0) never matches the number 0 or the string \"0\"; a key is released when no live result holds it, and destroy() starts over.",
+			"README.md:46-66 (leaf option). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: a hook key is tagged by its kind, so Date(0) never matches the number 0 or the string \"0\"; a key is released when no live result holds it, and destroy() starts over.",
 		limits:
-			"One hook per history family: Date by valueOf(), Tag by a string, bigint or boolean key, Box by identity, Refused throws, Other returns a new object. Once every holder of a key was dropped, a position may hold any instance that held the key in the epoch, or its own. Under sortArrays every tuple is hashed with its items in one order. No functions, no key mutated while in use. gc is forced with gc() and short timeouts.",
+			"One hook per history family: Date by valueOf(), Tag by a string, bigint or boolean key, Box by identity, Refused throws, Other returns a new object. Once every holder of a key was dropped, a position may hold any instance that held the key in the epoch, or its own. When a history marks its tuples, every tuple goes through the instance's unordered and is hashed with its items in one order. No functions, no key mutated while in use. gc is forced with gc() and short timeouts.",
 	},
 	histories: hookHistories,
 	check: checkLeafHook,
@@ -4410,7 +5151,7 @@ oracleProperty({
 		statement:
 			"For every record or tuple made of records, tuples, strings, numbers, bigints, booleans, null and undefined, æ returns without throwing, also for æ(æ(d)) and nested parts, and no cleanup callback of the instance throws asynchronously. æ throws a TypeError when it is called during a walk, from a leaf hook or a getter.",
 		authority:
-			"README.md:74 (a call during a walk throws). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: a nested æ call throws and leaves the walk state alone; the outer call fails the normal way if the hook lets the error through, or goes on if the hook catches it.",
+			"README.md:72 (a call during a walk throws). Approved by Martin Adamko (GitHub attitude), 2026-12-09. Decision by Martin Adamko (GitHub attitude), 2026-12-09: a nested æ call throws and leaves the walk state alone; the outer call fails the normal way if the hook lets the error through, or goes on if the hook catches it.",
 		limits:
 			"Leaf hook histories: this property judges the sentence about calls during a walk; the hashes that the hook keeps are judged by L12. Only the hook calls æ during a walk; getters are covered by tests/index.test.ts.",
 	},
@@ -4435,7 +5176,7 @@ oracleProperty({
 		statement:
 			"For every history in which the caller drops every result and input and they are garbage collected, the state that `ref` exposes holds no entries: node_table and leaf_key_Map are empty.",
 		authority:
-			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:41-44 and 48-68 (leaf and ref options) and README.md:78 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
+			'README.md:12 ("Memory is reclaimed automatically ... dropped once nothing references them"), README.md:39-42 and 48-68 (leaf and ref options) and README.md:76 (destroy() usually unnecessary). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
 			"Leaf hook histories: by-value keys and identity instances, walks that throw part way, hooks that call æ during the walk. The identity WeakMap cannot be counted. The driver keeps its pooled instances to the end. gc is forced with gc() and short timeouts.",
 	},
@@ -4635,7 +5376,7 @@ oracleProperty({
 	law: {
 		statement: `For every ${SPREAD} held values on one instance, chosen without knowledge of the instance seed, that differ in one leaf of one kind (a string of at least 4,096 characters, a number, a shorter string, one character of a string of 32 to 160 characters, a bigint, a record key name, a function, or an object that the leaf hook keys by value) or in the ${BOOLEANS} booleans of a tuple, the longest node_table chain that ref exposes is at most ${LONGEST_CHAIN}.`,
 		authority:
-			"README.md:14 (structural lookup uses a hash table of number hashes) and README.md:43-44 (ref exposes the internal state). Decision by Martin Adamko (GitHub attitude), 2026-12-13: values that differ in one leaf spread over the table, for every leaf kind; hash values are not a contract, so the law judges chain lengths, never a hash value. Decision by Martin Adamko (GitHub attitude), 2026-12-10: the seed is the guard; the random per-instance seed, not the hash, defends against hash flooding.",
+			"README.md:13 (structural lookup uses a hash table of number hashes) and README.md:41-42 (ref exposes the internal state). Decision by Martin Adamko (GitHub attitude), 2026-12-13: values that differ in one leaf spread over the table, for every leaf kind; hash values are not a contract, so the law judges chain lengths, never a hash value. Decision by Martin Adamko (GitHub attitude), 2026-12-10: the seed is the guard; the random per-instance seed, not the hash, defends against hash flooding.",
 		limits: `The leaf sits in a record { a } or a tuple [v]; a key name sits in a nested record { [name]: 0 }, the booleans in a nested tuple, and mixed leaves are not generated. A boolean tuple differs in up to ${BOOLEANS} leaves, because two values of one boolean leaf already fit the bound. The seed is pinned per history through Math.random. The bound ${LONGEST_CHAIN} admits one shared 32-bit hash: an integer n and the double whose low word is n share a hash for some seeds. Values crafted from a known seed can make longer chains: three doubles built from hashNumber give a chain of 3.`,
 	},
 	histories: {
@@ -4854,7 +5595,7 @@ oracleProperty({
 	law: {
 		statement: `For every string s of at least 4,096 characters hashed in two hash steps, with no gc, collect or destroy() step and no other long string between them, the second hash step makes at most ${REUSE_READS} charCodeAt calls on s (it does not hash s again).`,
 		authority:
-			"README.md:148 (each instance can reuse up to 64 hashes of strings of at least 4,096 UTF-16 code units; the cache samples 24 characters and the length). Approved by Martin Adamko (GitHub attitude), 2026-12-13: a repeated long string reads at most 24 characters. The destroy() exclusion was decided by the architect on 2026-12-13 under Martin Adamko's written standing authority of that date to improve and update the oracles, on the basis of his decision that destroy() frees memory; the cache is cleared at src/index.ts:709.",
+			"README.md:167 (each instance can reuse up to 64 hashes of strings of at least 4,096 UTF-16 code units; the cache samples 24 characters and the length). Approved by Martin Adamko (GitHub attitude), 2026-12-13: a repeated long string reads at most 24 characters. The destroy() exclusion was decided by the architect on 2026-12-13 under Martin Adamko's written standing authority of that date to improve and update the oracles, on the basis of his decision that destroy() frees memory; the cache is cleared at src/index.ts:741.",
 		limits: `A call on s is a String.prototype.charCodeAt call on a string equal to s, counted while the driver patches it; a step may pass s itself or an equal string built separately. Each hash step holds s once, in a record { a } or a tuple [v], and drops its result. gc and collect steps are not generated: the histories run in one synchronous turn, where a WeakRef cannot clear.`,
 	},
 	histories: {
@@ -4934,7 +5675,7 @@ interface SlotShareHistory {
 
 interface SlotSharePair {
 	length: number;
-	/** The sampled characters as UTF-16 code units: the first 8, the 8 middle ones, then the last 8 (README.md:148). */
+	/** The sampled characters as UTF-16 code units: the first 8, the 8 middle ones, then the last 8 (README.md:167). */
 	sampled: number[];
 	/** The index into sampled of the one character that the second string of the pair changes. */
 	position: number;
@@ -5028,7 +5769,7 @@ oracleProperty({
 	law: {
 		statement: `For every ${SLOT_SHARE_PAIRS} generated pairs of strings of at least 4,096 characters, each pair of one length and differing in exactly one sampled character, hashed in turn with no gc, collect or destroy() step and no other long string between them, at most ${SLOT_SHARE_PERCENT} percent of the pairs make more than ${REUSE_READS} charCodeAt calls in a hash step after the first two.`,
 		authority:
-			"README.md:148 (the cache samples the first 8, the last 8 and the 8 middle characters, from index floor(length / 2) - 4, and the length; about 1 pair in 64 of strings that differ in one sampled character share a cache slot). Requested by Martin Adamko (GitHub attitude), 2026-12-13: acknowledge that such pairs share a slot and guard against a regression. The law and its bound were decided by the architect on 2026-12-13 under Martin Adamko's written standing authority of that date to improve and update the oracles.",
+			"README.md:167 (the cache samples the first 8, the last 8 and the 8 middle characters, from index floor(length / 2) - 4, and the length; about 1 pair in 64 of strings that differ in one sampled character share a cache slot). Requested by Martin Adamko (GitHub attitude), 2026-12-13: acknowledge that such pairs share a slot and guard against a regression. The law and its bound were decided by the architect on 2026-12-13 under Martin Adamko's written standing authority of that date to improve and update the oracles.",
 		limits: `A pair whose strings share a slot is not predicted: that would restate the slot function. The bound passes the accepted sharing (1.6% of pairs measured on 50,000 pairs), and a defect that adds sharing for fewer than about 3 pairs in 100. Each history derives its pairs from one seed: lengths 4,096 to 4,159, sampled characters uniform over UTF-16 code units, lone surrogates included, and every other character z. Each step holds the string in a record { a } and drops its result; a call on s is counted as for long-string reuse.`,
 	},
 	histories: {
