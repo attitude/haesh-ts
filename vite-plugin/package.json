@@ -1,6 +1,6 @@
 {
 	"name": "vite-plugin-haesh",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"license": "MIT",
 	"description": "Vite plugin that auto-memoizes React components via haesh structural sharing",
 	"type": "module",
@@ -12,7 +12,7 @@
 		"@babel/core": "^7",
 		"babel-plugin-haesh": "workspace:*"
 	},
-	"peerDependencies": { "haesh-react": "^0.1.0", "react": ">=18" },
+	"peerDependencies": { "haesh-react": "^0.2.0", "react": ">=18" },
 	"devDependencies": {
 		"@types/babel__core": "^7",
 		"@types/react": "^19",
