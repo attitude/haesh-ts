@@ -1,7 +1,6 @@
 import { types as t, type NodePath, type PluginObj, type PluginPass } from "@babel/core";
 import {
 	CANON_HELPER,
-	isCanonHelperCall,
 	isComponentName,
 	isDepsHookCall,
 	isOptedOut,
@@ -21,11 +20,12 @@ export interface HaeshBabelOptions {
 // many files without leaking flags between them. `haeshModified` is mirrored to
 // file metadata so transformSync callers can tell whether anything changed.
 interface HaeshState extends PluginPass {
-	haeshUsedMemo: boolean;
-	haeshUsedCanon: boolean;
+	haeshLocals: Record<string, string>;
 	haeshFileDisabled: boolean;
 	haeshRuntimeModule: string;
 }
+
+const HELPERS = ["__haeshMemo", CANON_HELPER];
 
 /** True if a function's block body has the `"use no haesh"` directive. */
 function fnHasNoHaesh(node: t.Function): boolean {
@@ -82,11 +82,6 @@ function hasJsx(fnPath: NodePath): boolean {
 	return found;
 }
 
-const memoCall = (expr: t.Expression) =>
-	t.callExpression(t.identifier("__haeshMemo"), [expr]);
-const canonCall = (expr: t.Expression) =>
-	t.callExpression(t.identifier(CANON_HELPER), [expr]);
-
 function markModified(state: HaeshState): void {
 	(state.file.metadata as Record<string, unknown>).haeshModified = true;
 }
@@ -104,36 +99,41 @@ function importsHelper(path: NodePath, name: string, runtimeModule: string): boo
 	);
 }
 
-function claimHelper(state: HaeshState, scope: NodePath["scope"], name: string): void {
-	for (let current: NodePath["scope"] | undefined = scope; current; current = current.parent) {
-		const binding = current.getOwnBinding(name);
-		if (binding && !importsHelper(binding.path, name, state.haeshRuntimeModule)) current.rename(name);
-	}
+function isHelperCall(path: NodePath<t.Node | null>, name: string, runtimeModule: string): boolean {
+	const callee = path.isCallExpression() ? path.node.callee : null;
+	const binding = t.isIdentifier(callee) ? path.scope.getBinding(callee.name) : undefined;
+	return binding !== undefined && importsHelper(binding.path, name, runtimeModule);
 }
 
-function markMemo(state: HaeshState): void {
-	claimHelper(state, state.file.scope, "__haeshMemo");
-	state.haeshUsedMemo = true;
-	markModified(state);
+function isShadowed(programPath: NodePath<t.Program>, name: string): boolean {
+	let shadowed = false;
+	programPath.traverse({
+		Scopable(path) {
+			shadowed ||= path.scope !== programPath.scope && path.scope.hasOwnBinding(name);
+		},
+	});
+	return shadowed;
 }
 
-function markCanon(state: HaeshState, scope: NodePath["scope"]): void {
-	claimHelper(state, scope, CANON_HELPER);
-	state.haeshUsedCanon = true;
+function chooseLocal(programPath: NodePath<t.Program>, name: string, runtimeModule: string): string {
+	const scope = programPath.scope;
+	if (!scope.hasReference(name) && !scope.hasGlobal(name)) return name;
+	const imported = programPath
+		.get("body")
+		.flatMap((stmt) => (stmt.isImportDeclaration() ? stmt.get("specifiers") : []))
+		.find((spec) => importsHelper(spec, name, runtimeModule) && !isShadowed(programPath, spec.node.local.name));
+	return imported?.node.local.name ?? scope.generateUid(name);
+}
+
+function helperCall(state: HaeshState, name: string, expr: t.Expression): t.CallExpression {
+	state.haeshLocals[name] ??= chooseLocal(state.file.path, name, state.haeshRuntimeModule);
 	markModified(state);
+	return t.callExpression(t.identifier(state.haeshLocals[name]), [expr]);
 }
 
 function isMemoComponent(declPath: NodePath<t.FunctionDeclaration>): boolean {
 	const node = declPath.node;
 	return (!node.id || isComponentName(node.id.name)) && !node.async && !node.generator && !fnHasNoHaesh(node) && hasJsx(declPath);
-}
-
-function isMemoCall(node: t.Node): boolean {
-	return t.isCallExpression(node) && t.isIdentifier(node.callee, { name: "__haeshMemo" });
-}
-
-function isMemoAssignment(path: NodePath): boolean {
-	return path.isAssignmentExpression() && isMemoCall(path.node.right);
 }
 
 function wrapFunctionDeclaration(
@@ -143,10 +143,10 @@ function wrapFunctionDeclaration(
 ): void {
 	const id = declPath.node.id;
 	if (!id || !isMemoComponent(declPath)) return;
-	if (stmt.scope.getProgramParent().bindings[id.name].constantViolations.some(isMemoAssignment)) return;
-	markMemo(state);
+	const wrapped = (path: NodePath) => path.isAssignmentExpression() && isHelperCall(path.get("right"), "__haeshMemo", state.haeshRuntimeModule);
+	if (stmt.scope.getProgramParent().bindings[id.name].constantViolations.some(wrapped)) return;
 	stmt.insertAfter(
-		t.expressionStatement(t.assignmentExpression("=", t.identifier(id.name), memoCall(t.identifier(id.name))))
+		t.expressionStatement(t.assignmentExpression("=", t.identifier(id.name), helperCall(state, "__haeshMemo", t.identifier(id.name))))
 	);
 }
 
@@ -166,8 +166,7 @@ function wrapVariableDeclaration(
 		if (fnHasNoHaesh(init)) continue;
 		const initPath = declaratorPath.get("init") as NodePath<t.Expression>;
 		if (!hasJsx(initPath)) continue;
-		markMemo(state);
-		initPath.replaceWith(memoCall(init));
+		initPath.replaceWith(helperCall(state, "__haeshMemo", init));
 		named.push(
 			t.expressionStatement(
 				t.assignmentExpression("??=", t.memberExpression(t.identifier(d.id.name), t.identifier("displayName")), t.stringLiteral(d.id.name))
@@ -187,8 +186,7 @@ function wrapDefaultExport(
 		wrapFunctionDeclaration(declPath, stmt, state);
 	} else if (isMemoComponent(declPath)) {
 		const decl = declPath.node;
-		markMemo(state);
-		declPath.replaceWith(memoCall(t.functionExpression(null, decl.params, decl.body, decl.generator, decl.async)));
+		declPath.replaceWith(helperCall(state, "__haeshMemo", t.functionExpression(null, decl.params, decl.body, decl.generator, decl.async)));
 	}
 }
 
@@ -221,8 +219,7 @@ export default function babelPluginHaesh(
 	return {
 		name: "babel-plugin-haesh",
 		pre() {
-			this.haeshUsedMemo = false;
-			this.haeshUsedCanon = false;
+			this.haeshLocals = {};
 			this.haeshRuntimeModule = runtimeModule;
 		},
 		visitor: {
@@ -235,10 +232,8 @@ export default function babelPluginHaesh(
 					for (const stmt of programPath.get("body")) handleTopLevel(stmt, state);
 				},
 				exit(programPath, state) {
-					if (!state.haeshUsedMemo && !state.haeshUsedCanon) return;
-					const names: string[] = [];
-					if (state.haeshUsedMemo) names.push("__haeshMemo");
-					if (state.haeshUsedCanon) names.push(CANON_HELPER);
+					const names = HELPERS.filter((name) => name in state.haeshLocals);
+					if (names.length === 0) return;
 
 					let existing: NodePath<t.ImportDeclaration> | null = null;
 					for (const stmt of programPath.get("body")) {
@@ -253,10 +248,9 @@ export default function babelPluginHaesh(
 						}
 					}
 
-					const toAdd = names.filter((n) => !programPath.scope.getBinding(n));
-					const specifiers = toAdd.map((n) =>
-						t.importSpecifier(t.identifier(n), t.identifier(n))
-					);
+					const specifiers = names
+						.filter((name) => !programPath.scope.getBinding(state.haeshLocals[name]))
+						.map((name) => t.importSpecifier(t.identifier(state.haeshLocals[name]), t.identifier(name)));
 					if (existing) {
 						existing.pushContainer("specifiers", specifiers);
 						programPath.scope.registerDeclaration(existing);
@@ -284,8 +278,7 @@ export default function babelPluginHaesh(
 				const exprPath = (attrPath.get("value") as NodePath).get(
 					"expression"
 				) as NodePath<t.Expression>;
-				markCanon(state, attrPath.scope);
-				exprPath.replaceWith(canonCall(expr));
+				exprPath.replaceWith(helperCall(state, CANON_HELPER, expr));
 			},
 			// Canonicalize non-primitive hook dependency array elements.
 			CallExpression(callPath, state) {
@@ -303,9 +296,8 @@ export default function babelPluginHaesh(
 				for (const elPath of lastPath.get("elements")) {
 					const el = elPath.node;
 					if (!el || isPrimitiveLiteral(literalKind(el))) continue;
-					if (t.isCallExpression(el) && isCanonHelperCall(toCallee(el.callee))) continue;
-					markCanon(state, elPath.scope);
-					(elPath as NodePath<t.Expression>).replaceWith(canonCall(el as t.Expression));
+					if (isHelperCall(elPath, CANON_HELPER, runtimeModule)) continue;
+					(elPath as NodePath<t.Expression>).replaceWith(helperCall(state, CANON_HELPER, el as t.Expression));
 				}
 			},
 		},

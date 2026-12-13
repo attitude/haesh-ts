@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-	isCanonHelperCall,
 	isComponentName,
 	isDepsHookCall,
 	isOptedOut,
@@ -22,15 +21,6 @@ describe("isOptedOut", () => {
 		expect(isOptedOut(["use strict", "use no haesh"])).toBe(true);
 		expect(isOptedOut(["use strict"])).toBe(false);
 		expect(isOptedOut([])).toBe(false);
-	});
-});
-
-describe("isCanonHelperCall", () => {
-	test("identifier __haeshCanon only", () => {
-		expect(isCanonHelperCall({ type: "identifier", name: "__haeshCanon" })).toBe(true);
-		expect(isCanonHelperCall({ type: "identifier", name: "__haeshMemo" })).toBe(false);
-		expect(isCanonHelperCall({ type: "member", computed: false, objectName: "x", propertyName: "__haeshCanon" })).toBe(false);
-		expect(isCanonHelperCall({ type: "other" })).toBe(false);
 	});
 });
 

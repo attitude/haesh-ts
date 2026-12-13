@@ -48,11 +48,6 @@ export interface OtherCallee {
 
 export type Callee = IdentifierCallee | MemberCallee | OtherCallee;
 
-/** True for a call of the canonicalization helper, which needs no second wrap. */
-export function isCanonHelperCall(callee: Callee): boolean {
-	return callee.type === "identifier" && callee.name === CANON_HELPER;
-}
-
 /** True for a bare `useX(...)` or `React.useX(...)` call of a hook that takes a deps array. */
 export function isDepsHookCall(callee: Callee): boolean {
 	switch (callee.type) {

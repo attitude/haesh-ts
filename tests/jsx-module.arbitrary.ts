@@ -132,7 +132,12 @@ export interface CallDep {
 	kind: "call";
 }
 
-export type Dep = Expr | HoleDep | SpreadDep | BigIntDep | CallDep;
+/** `__haeshCanon(p_local)`: a call of whatever `__haeshCanon` names where the dependency array sits. */
+export interface HelperCallDep {
+	kind: "helperCall";
+}
+
+export type Dep = Expr | HoleDep | SpreadDep | BigIntDep | CallDep | HelperCallDep;
 
 /** `id` is the hook call's position among the module's `use*` calls in source order; `numberModule` assigns it. */
 export interface Hook {
@@ -147,7 +152,7 @@ export interface Hook {
  */
 export type Directive = "none" | "noHaesh" | "strict" | "strictThenNoHaesh";
 
-/** A binding of a helper's name inside an inner function: `const <name> = null;`, a parameter, or `function <name>() {}`. */
+/** A binding of a helper's name inside an inner function to an identity function: a const, a function declaration, or a parameter the caller passes it to. */
 export interface Shadow {
 	name: "__haeshMemo" | "__haeshCanon";
 	form: "const" | "param" | "function";
@@ -251,7 +256,13 @@ export type RuntimeImport =
 	| "typeMemo"
 	| "memoAsCanon";
 
-/** A small JSX module. Every module also declares the fixed preamble and `function Show`. */
+/**
+ * A small JSX module. Every module also declares the fixed preamble and
+ * `function Show`, and an identity `function __haeshCanon` when a dependency
+ * of a plain component calls `__haeshCanon` and the runtime import does not
+ * bind that name. Calls from async and generator components alone, which
+ * never render, leave the name unbound.
+ */
 export interface JsxModule {
 	fileDirective: FileDirective;
 	runtimeImport: RuntimeImport;
@@ -326,6 +337,7 @@ const dep: fc.Arbitrary<Dep> = fc.oneof(
 	{ weight: 1, arbitrary: fc.record({ kind: fc.constant("spread" as const) }) },
 	{ weight: 1, arbitrary: fc.record({ kind: fc.constant("bigint" as const) }) },
 	{ weight: 1, arbitrary: fc.record({ kind: fc.constant("call" as const) }) },
+	{ weight: 1, arbitrary: fc.record({ kind: fc.constant("helperCall" as const) }) },
 );
 
 const hook: fc.Arbitrary<Hook> = fc.record({
@@ -487,6 +499,8 @@ function printDep(entry: Dep): string {
 			return "1n";
 		case "call":
 			return "getHook()";
+		case "helperCall":
+			return "__haeshCanon(p_local)";
 		default:
 			return printExpr(entry);
 	}
@@ -565,8 +579,8 @@ function printHooks(hooks: ReadonlyArray<Hook>): { statements: string; children:
 }
 
 function printShadow(value: Shadow | null): string {
-	if (value?.form === "const") return `const ${value.name} = null;\n`;
-	if (value?.form === "function") return `function ${value.name}() {}\n`;
+	if (value?.form === "const") return `const ${value.name} = (value) => value;\n`;
+	if (value?.form === "function") return `function ${value.name}(value) {\nreturn value;\n}\n`;
 	return "";
 }
 
@@ -583,7 +597,7 @@ function printBlock(body: BlockBody | NoJsxBody): string {
 	if (body.kind === "noJsx") return "{\nreturn props.count;\n}";
 	const hooks = printHooks(body.hooks);
 	const innerText = body.inner === null ? "" : printInner(body.inner);
-	const extra = [...hooks.children, ...(body.inner === null ? [] : [`{${body.inner.name}()}`])];
+	const extra = [...hooks.children, ...(body.inner === null ? [] : [`{${body.inner.name}(${body.inner.shadow?.form === "param" ? "(value) => value" : ""})}`])];
 	return `{\n${printDirective(body.directive)}${hooks.statements}${innerText}return ${printElement(body.root, extra)};\n}`;
 }
 
@@ -694,6 +708,33 @@ return <pre>{JSON.stringify(props, p_omit)}{props.children}</pre>;
 }
 `;
 
+/** Runtime imports that bind the local name `__haeshCanon`. */
+export const BINDS_CANON: ReadonlyArray<RuntimeImport> = ["canon", "canonMemo", "memoAsCanon"];
+
+/** The body of every component, the default export's included. */
+export function moduleBodies(module: JsxModule): Array<Body> {
+	return [...module.components.map((entry) => entry.body), ...(module.defaultComponent === null ? [] : [module.defaultComponent.body])];
+}
+
+function hooksOf(bodies: ReadonlyArray<Body>): Array<Hook> {
+	return bodies.flatMap((body) => (body.kind === "block" ? [...body.hooks, ...(body.inner?.hooks ?? [])] : []));
+}
+
+function callsCanon(bodies: ReadonlyArray<Body>): boolean {
+	return hooksOf(bodies).some((entry) => entry.deps?.some((element) => element.kind === "helperCall") === true);
+}
+
+/** Whether a dependency anywhere in the module calls `__haeshCanon`. */
+export function moduleCallsCanon(module: JsxModule): boolean {
+	return callsCanon(moduleBodies(module));
+}
+
+/** Whether the module declares its identity `function __haeshCanon`. */
+export function declaresCanon(module: JsxModule): boolean {
+	const plain = [...module.components, ...(module.defaultComponent === null ? [] : [module.defaultComponent])].filter((entry) => entry.modifier === "plain");
+	return callsCanon(plain.map((entry) => entry.body)) && !BINDS_CANON.includes(module.runtimeImport);
+}
+
 /** The source text of a numbered module. Plain components that no form exports are exported by a closing `export { ... }`. */
 export function renderModule(module: JsxModule): string {
 	const fileDirective =
@@ -706,5 +747,6 @@ export function renderModule(module: JsxModule): string {
 			.filter((entry) => entry.modifier === "plain" && entry.form !== "export-function" && entry.form !== "export-const")
 			.map((entry) => entry.name),
 	];
-	return `${fileDirective}${printRuntimeImport(module.runtimeImport)}${PREAMBLE}${components}${defaultText}export { ${exported.join(", ")} };\n`;
+	const canonFunction = declaresCanon(module) ? "function __haeshCanon(value) {\nreturn value;\n}\n" : "";
+	return `${fileDirective}${printRuntimeImport(module.runtimeImport)}${PREAMBLE}${canonFunction}${components}${defaultText}export { ${exported.join(", ")} };\n`;
 }
