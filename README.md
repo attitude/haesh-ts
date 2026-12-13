@@ -80,6 +80,7 @@ Returns the canonical reference for `value`, typed `ReadonlyDeep<T>`. `createHae
 - `æ` compares `value` with `previous`. It returns each equal object or array from `previous` without a new hash. When a part changed, `æ` hashes that part and its direct values again.
 - `æ` ignores a `previous` that is not a canonical result of the same instance. This includes a plain object, a value from a different instance, and a value from before `destroy()`.
 - `previous` does not change the result: `æ(value, previous) === æ(value)`.
+- With `sortArrays`, the hint saves work only when array items keep their positions. A reordered array that is equal to the previous one still gets the previous result, but it is sorted and hashed again.
 
 ```ts
 const next = æ(nextState, previousState);
