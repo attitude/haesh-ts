@@ -39,7 +39,6 @@ function literalKind(node: t.Node): LiteralKind | null {
 	if (t.isBooleanLiteral(node)) return "boolean";
 	if (t.isNullLiteral(node)) return "null";
 	if (t.isBigIntLiteral(node)) return "bigint";
-	if (t.isRegExpLiteral(node)) return "regexp";
 	return null;
 }
 
@@ -68,8 +67,6 @@ function enclosingNoHaesh(path: NodePath): boolean {
 
 /** True if the function's body contains (or is) a JSXElement or JSXFragment. */
 function hasJsx(fnPath: NodePath): boolean {
-	const body = (fnPath.node as { body?: t.Node }).body;
-	if (body && (t.isJSXElement(body) || t.isJSXFragment(body))) return true;
 	let found = false;
 	fnPath.traverse({
 		JSXElement(p) {
@@ -138,7 +135,6 @@ function wrapVariableDeclaration(
 		const d = declaratorPath.node;
 		if (!t.isIdentifier(d.id) || !isComponentName(d.id.name)) continue;
 		const init = d.init;
-		if (!init) continue;
 		// Only wrap direct function definitions — skip CallExpression (memo/forwardRef/HOCs).
 		if (!t.isArrowFunctionExpression(init) && !t.isFunctionExpression(init)) continue;
 		if (init.async || (init as t.FunctionExpression).generator) continue;
@@ -196,7 +192,6 @@ export default function babelPluginHaesh(
 		pre() {
 			this.haeshUsedMemo = false;
 			this.haeshUsedCanon = false;
-			this.haeshFileDisabled = false;
 		},
 		visitor: {
 			Program: {
@@ -266,7 +261,7 @@ export default function babelPluginHaesh(
 					: nameNode.name;
 				if (attrName === "key" || attrName === "ref") return;
 				const value = attrPath.node.value;
-				if (!value || !t.isJSXExpressionContainer(value)) return;
+				if (!t.isJSXExpressionContainer(value)) return;
 				const expr = value.expression;
 				if (!t.isObjectExpression(expr) && !t.isArrayExpression(expr)) return;
 				const exprPath = (attrPath.get("value") as NodePath).get(
@@ -281,7 +276,6 @@ export default function babelPluginHaesh(
 				if (enclosingNoHaesh(callPath)) return;
 				if (!isDepsHookCall(toCallee(callPath.node.callee))) return;
 				const args = callPath.node.arguments;
-				if (args.length === 0) return;
 				const last = args[args.length - 1];
 				if (!t.isArrayExpression(last)) return;
 				// Leave the whole array untouched if it contains a spread element.

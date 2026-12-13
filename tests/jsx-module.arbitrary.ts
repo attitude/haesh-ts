@@ -122,7 +122,17 @@ export interface SpreadDep {
 	kind: "spread";
 }
 
-export type Dep = Expr | HoleDep | SpreadDep;
+/** `1n`. */
+export interface BigIntDep {
+	kind: "bigint";
+}
+
+/** `getHook()`. */
+export interface CallDep {
+	kind: "call";
+}
+
+export type Dep = Expr | HoleDep | SpreadDep | BigIntDep | CallDep;
 
 /** `id` is the hook call's position among the module's `use*` calls in source order; `numberModule` assigns it. */
 export interface Hook {
@@ -218,7 +228,7 @@ export type FileDirective = "none" | "first" | "afterStrict";
  * `canonAlias`, `typeOnly` and `namespace` are shapes the plugin must not
  * merge its bare helpers into.
  */
-export type RuntimeImport = "none" | "canon" | "canonMemo" | "canonAlias" | "typeOnly" | "namespace";
+export type RuntimeImport = "none" | "canon" | "canonMemo" | "canonAlias" | "typeOnly" | "namespace" | "default";
 
 /** A small JSX module. Every module also declares the fixed preamble and `function Show`. */
 export interface JsxModule {
@@ -293,6 +303,8 @@ const dep: fc.Arbitrary<Dep> = fc.oneof(
 	{ weight: 6, arbitrary: expr },
 	{ weight: 1, arbitrary: fc.record({ kind: fc.constant("hole" as const) }) },
 	{ weight: 1, arbitrary: fc.record({ kind: fc.constant("spread" as const) }) },
+	{ weight: 1, arbitrary: fc.record({ kind: fc.constant("bigint" as const) }) },
+	{ weight: 1, arbitrary: fc.record({ kind: fc.constant("call" as const) }) },
 );
 
 const hook: fc.Arbitrary<Hook> = fc.record({
@@ -364,7 +376,7 @@ const defaultComponent: fc.Arbitrary<DefaultComponent> = fc.record({
 
 export const jsxModule: fc.Arbitrary<JsxModule> = fc.record({
 	fileDirective: weighted<FileDirective>(["none", 8], ["first", 1], ["afterStrict", 1]),
-	runtimeImport: weighted<RuntimeImport>(["none", 40], ["canon", 4], ["canonMemo", 4], ["canonAlias", 1], ["typeOnly", 1], ["namespace", 1]),
+	runtimeImport: weighted<RuntimeImport>(["none", 40], ["canon", 4], ["canonMemo", 4], ["canonAlias", 1], ["typeOnly", 1], ["namespace", 1], ["default", 1]),
 	components: fc.array(fc.oneof(arrowComponent, functionComponent), { minLength: 1, maxLength: 12, size: "xsmall" }),
 	defaultComponent: fc.option(defaultComponent, { nil: null }),
 });
@@ -440,8 +452,23 @@ function printExpr(node: Expr): string {
 	}
 }
 
+function printDep(entry: Dep): string {
+	switch (entry.kind) {
+		case "hole":
+			return "";
+		case "spread":
+			return "...p_list";
+		case "bigint":
+			return "1n";
+		case "call":
+			return "getHook()";
+		default:
+			return printExpr(entry);
+	}
+}
+
 function printDeps(deps: Array<Dep>): string {
-	const parts = deps.map((entry) => (entry.kind === "hole" ? "" : entry.kind === "spread" ? "...p_list" : printExpr(entry)));
+	const parts = deps.map(printDep);
 	const trailingHole = deps.length > 0 && deps[deps.length - 1].kind === "hole";
 	return `[${parts.join(", ")}${trailingHole ? "," : ""}]`;
 }
@@ -598,6 +625,8 @@ function printRuntimeImport(value: RuntimeImport): string {
 			return `import type { Foo } from ${source};\n`;
 		case "namespace":
 			return `import * as R from ${source};\n`;
+		case "default":
+			return `import Runtime from ${source};\n`;
 	}
 }
 
