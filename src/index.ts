@@ -443,9 +443,8 @@ export function createHaesh<Leaf extends object = Function>(
 			}
 			return true;
 		}
-		if (stored === undefined) return false;
 		for (let i = 0; i < node.length; i++) {
-			if (!sameValueZero(node[stored[i]], valueStack[base + order[i]])) return false;
+			if (!sameValueZero(node[(stored as number[])[i]], valueStack[base + order[i]])) return false;
 		}
 		return true;
 	}
@@ -650,9 +649,7 @@ export function createHaesh<Leaf extends object = Function>(
 			entry.epoch = -1;
 		}
 		for (let i = 0; i < replacedKeyEntries.length; i++) replacedKeyEntries[i].ref = replacedKeyRefs[i];
-		for (const entry of createdKeys) {
-			if (entry.count === 0 && state.leaf_key_Map.get(entry.key) === entry) state.leaf_key_Map.delete(entry.key);
-		}
+		for (const entry of createdKeys) state.leaf_key_Map.delete(entry.key);
 	}
 
 	function haesh<
@@ -698,7 +695,7 @@ export function createHaesh<Leaf extends object = Function>(
 		canonical = undefined;
 		if (addedEntries.length !== 0) registry.register(node, addedEntries.length === 1 ? addedEntries[0] : addedEntries.slice());
 		if (addedEntries.length !== 0 || walkKeys.size !== 0) resetWalk();
-		if (node !== value) state.input_node_Map.set(value, node);
+		state.input_node_Map.set(value, node);
 		return node as ReadonlyDeep<T>;
 	}
 
