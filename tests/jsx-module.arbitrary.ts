@@ -147,10 +147,17 @@ export interface Hook {
  */
 export type Directive = "none" | "noHaesh" | "strict" | "strictThenNoHaesh";
 
+/** A binding of a helper's name inside an inner function: `const <name> = null;`, a parameter, or `function <name>() {}`. */
+export interface Shadow {
+	name: "__haeshMemo" | "__haeshCanon";
+	form: "const" | "param" | "function";
+}
+
 /** A function declared inside a component and called from its JSX; `nested` is a plain arrow inside it. */
 export interface Inner {
 	name: string;
 	directive: Directive;
+	shadow: Shadow | null;
 	hooks: Array<Hook>;
 	nested: Element | null;
 	root: Element;
@@ -344,6 +351,10 @@ const directive = weighted<Directive>(["none", 40], ["noHaesh", 20], ["strict", 
 const inner: fc.Arbitrary<Inner> = fc.record({
 	name: fc.constantFrom("inner", "Inner"),
 	directive,
+	shadow: fc.oneof(
+		{ weight: 3, arbitrary: fc.constant(null) },
+		{ weight: 1, arbitrary: fc.record({ name: fc.constantFrom<Shadow["name"]>("__haeshMemo", "__haeshCanon"), form: fc.constantFrom<Shadow["form"]>("const", "param", "function") }) },
+	),
 	hooks: fc.array(hook, { maxLength: 2 }),
 	nested: fc.option(element0, { nil: null }),
 	root: element1,
@@ -553,12 +564,19 @@ function printHooks(hooks: ReadonlyArray<Hook>): { statements: string; children:
 	};
 }
 
+function printShadow(value: Shadow | null): string {
+	if (value?.form === "const") return `const ${value.name} = null;\n`;
+	if (value?.form === "function") return `function ${value.name}() {}\n`;
+	return "";
+}
+
 function printInner(value: Inner): string {
 	const hooks = printHooks(value.hooks);
 	const nestedName = `nested${value.name}`;
 	const nested = value.nested === null ? "" : `const ${nestedName} = () => ${printElement(value.nested, [])};\n`;
 	const extra = [...hooks.children, ...(value.nested === null ? [] : [`{${nestedName}()}`])];
-	return `const ${value.name} = () => {\n${printDirective(value.directive)}${hooks.statements}${nested}return ${printElement(value.root, extra)};\n};\n`;
+	const param = value.shadow?.form === "param" ? value.shadow.name : "";
+	return `const ${value.name} = (${param}) => {\n${printDirective(value.directive)}${printShadow(value.shadow)}${hooks.statements}${nested}return ${printElement(value.root, extra)};\n};\n`;
 }
 
 function printBlock(body: BlockBody | NoJsxBody): string {

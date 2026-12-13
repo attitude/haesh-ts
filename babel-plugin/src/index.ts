@@ -104,19 +104,21 @@ function importsHelper(path: NodePath, name: string, runtimeModule: string): boo
 	);
 }
 
-function claimHelper(state: HaeshState, name: string): void {
-	const binding = state.file.scope.getBinding(name);
-	if (binding && !importsHelper(binding.path, name, state.haeshRuntimeModule)) state.file.scope.rename(name);
+function claimHelper(state: HaeshState, scope: NodePath["scope"], name: string): void {
+	for (let current: NodePath["scope"] | undefined = scope; current; current = current.parent) {
+		const binding = current.getOwnBinding(name);
+		if (binding && !importsHelper(binding.path, name, state.haeshRuntimeModule)) current.rename(name);
+	}
 }
 
 function markMemo(state: HaeshState): void {
-	claimHelper(state, "__haeshMemo");
+	claimHelper(state, state.file.scope, "__haeshMemo");
 	state.haeshUsedMemo = true;
 	markModified(state);
 }
 
-function markCanon(state: HaeshState): void {
-	claimHelper(state, CANON_HELPER);
+function markCanon(state: HaeshState, scope: NodePath["scope"]): void {
+	claimHelper(state, scope, CANON_HELPER);
 	state.haeshUsedCanon = true;
 	markModified(state);
 }
@@ -252,7 +254,6 @@ export default function babelPluginHaesh(
 					}
 
 					const toAdd = names.filter((n) => !programPath.scope.getBinding(n));
-					if (toAdd.length === 0) return;
 					const specifiers = toAdd.map((n) =>
 						t.importSpecifier(t.identifier(n), t.identifier(n))
 					);
@@ -283,7 +284,7 @@ export default function babelPluginHaesh(
 				const exprPath = (attrPath.get("value") as NodePath).get(
 					"expression"
 				) as NodePath<t.Expression>;
-				markCanon(state);
+				markCanon(state, attrPath.scope);
 				exprPath.replaceWith(canonCall(expr));
 			},
 			// Canonicalize non-primitive hook dependency array elements.
@@ -303,7 +304,7 @@ export default function babelPluginHaesh(
 					const el = elPath.node;
 					if (!el || isPrimitiveLiteral(literalKind(el))) continue;
 					if (t.isCallExpression(el) && isCanonHelperCall(toCallee(el.callee))) continue;
-					markCanon(state);
+					markCanon(state, elPath.scope);
 					(elPath as NodePath<t.Expression>).replaceWith(canonCall(el as t.Expression));
 				}
 			},

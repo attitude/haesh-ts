@@ -33,9 +33,13 @@ plugins [haesh, X] in one pass gives the code of haesh, then X, in two
 passes, for a fixed plugin X that renames `p_<name>` identifiers to
 `q_<name>`. Runtime import binding: the output parses as an ES module, every
 helper it calls has exactly one value binding from the runtime module (not
-type-only, not a namespace), no local name is imported twice, and a second
-run changes nothing, also when an existing import already binds a helper's
-name to something else: that local moves to a fresh name.
+type-only, not a namespace), every helper call resolves to that import, also
+inside an inner function that declares the helper's name, no local name is
+imported twice, and a second run changes nothing, also when an existing
+import already binds a helper's name to something else: that local moves to
+a fresh name. Import merge (approved 2026-12-13): the plugin adds helpers to
+an existing value import from the runtime module, and adds a declaration only
+when the module has none it can extend.
 
 A memoized component keeps its name. `function X` becomes `X = __haeshMemo(X)`,
 so the export is a memo object with no name of its own, and React DevTools
@@ -55,7 +59,9 @@ fixed grammar: components in every top-level form the plugin handles or must
 skip, JSX with literal, identifier, object and array attribute values, `key`,
 `ref`, spread and valueless attributes, hook calls with dependency arrays
 that mix primitives, bigint, identifiers, literals, a `getHook()` call, holes and spread, the directive
-as file directive and as function directive, an existing runtime import
+as file directive and as function directive, an inner function that
+declares `__haeshMemo` or `__haeshCanon` as a const, a parameter or a
+function, an existing runtime import
 in ten shapes (three of them bind the local `__haeshMemo` to a default
 import, to `__haeshCanon`, or to a type, and one binds `__haeshCanon` to
 `__haeshMemo`), module-level uses of a component
@@ -173,7 +179,7 @@ const block = (root: Element, rest: { directive?: Directive; hooks?: Array<Hook>
 	inner: rest.inner ?? null,
 	root,
 });
-const innerOf = (root: Element, rest: Partial<Inner> = {}): Inner => ({ name: "inner", directive: "none", hooks: [], nested: null, root, ...rest });
+const innerOf = (root: Element, rest: Partial<Inner> = {}): Inner => ({ name: "inner", directive: "none", shadow: null, hooks: [], nested: null, root, ...rest });
 
 const NO_USES: Uses = { before: false, after: false, reassign: false };
 const EVERY_USE: Uses = { before: true, after: true, reassign: true };
@@ -291,7 +297,9 @@ const NAME_BEFORE = "displayName set only before a hoisted declaration";
 const NAME_TAKEN = "an existing import binds the name of a helper the module uses to something else";
 const CONST_NAMED = "a wrapped const or let component with no displayName";
 const CONST_RENAMED = "a wrapped const or let component with a displayName";
-const STATES = [MEMO_SITE, PROP_SITE, DEP_SITE, FILE_DIRECTIVE, FUNCTION_DIRECTIVE, NO_SITE, EXISTING_IMPORT, USE_BEFORE, USE_AFTER, NAME_BEFORE, NAME_TAKEN, CONST_NAMED, CONST_RENAMED];
+const SHADOWED = "a canon site inside an inner function that declares the name __haeshCanon";
+const ADDED_IMPORT = "the plugin adds a helper to a module whose runtime imports cannot take it";
+const STATES = [MEMO_SITE, PROP_SITE, DEP_SITE, FILE_DIRECTIVE, FUNCTION_DIRECTIVE, NO_SITE, EXISTING_IMPORT, USE_BEFORE, USE_AFTER, NAME_BEFORE, NAME_TAKEN, CONST_NAMED, CONST_RENAMED, SHADOWED, ADDED_IMPORT];
 
 function built(module: JsxModule, options: Options) {
 	return (generated: History): History => ({ module, options, id: generated.id, props: PROPS });
@@ -318,12 +326,12 @@ const constructed = [
 	},
 	{
 		name: "existing import type { Foo }, memo and canonicalizeJsxProps",
-		enters: [MEMO_SITE, PROP_SITE],
+		enters: [MEMO_SITE, PROP_SITE, ADDED_IMPORT],
 		build: built(oneComponent("typeOnly", OBJECT_PROP), MEMO_AND_CANON),
 	},
 	{
 		name: "existing import * as R, memo and canonicalizeJsxProps",
-		enters: [MEMO_SITE, PROP_SITE],
+		enters: [MEMO_SITE, PROP_SITE, ADDED_IMPORT],
 		build: built(oneComponent("namespace", OBJECT_PROP), MEMO_AND_CANON),
 	},
 	{
@@ -469,6 +477,35 @@ const constructed = [
 			{ ...ALL_OFF, memo: true },
 		),
 	},
+	{
+		name: "inner functions that declare the helper names, existing import { __haeshMemo as __haeshCanon }, all options on",
+		enters: [MEMO_SITE, PROP_SITE, DEP_SITE, EXISTING_IMPORT, NAME_TAKEN, SHADOWED],
+		build: built(
+			{
+				fileDirective: "none",
+				runtimeImport: "memoAsCanon",
+				components: (["const", "param", "function"] as const).flatMap((form) =>
+					(["__haeshCanon", "__haeshMemo"] as const).map(
+						(name): Component => ({
+							name: "C",
+							form: "function",
+							modifier: "plain",
+							uses: NO_USES,
+							body: block(host(attrsOf([])), {
+								inner: innerOf(host(attrsOf([prop(obj({ a: lit(1) }))])), {
+									shadow: { name, form },
+									hooks: [hookOf("useMemo", [ident("p_local")])],
+									nested: host(attrsOf([prop(arr(lit(1)))])),
+								}),
+							}),
+						}),
+					),
+				),
+				defaultComponent: null,
+			},
+			ALL_ON,
+		),
+	},
 ];
 
 const EVERY_FORM =constructed[0].name;
@@ -477,6 +514,7 @@ const OPTIONS_OFF = constructed[2].name;
 const EXISTING_CANON = constructed[4].name;
 const HOISTED = constructed[12].name;
 const LET_AND_FUNCTION = constructed[22].name;
+const SHADOWS = constructed[23].name;
 
 const histories = {
 	arbitrary,
@@ -510,6 +548,10 @@ interface Expected {
 	/** Functions with a "use no haesh" directive in any position. */
 	optOutFunctions: number;
 	renderable: Array<string>;
+	/** Canon sites inside an inner function that declares the name __haeshCanon. */
+	shadowedCanon: number;
+	/** Import declarations from the runtime module in the output. */
+	runtimeDeclarations: number;
 }
 
 const BOUND_FORMS = new Set(["const-arrow", "let-arrow", "const-pair", "const-function", "export-const"]);
@@ -545,6 +587,9 @@ const EXISTING_HELPERS: Record<RuntimeImport, Array<HelperImport>> = {
 	typeMemo: [],
 	memoAsCanon: [{ imported: "__haeshMemo", local: "__haeshCanon" }],
 };
+
+/** Shapes with a value import declaration from the runtime module that can take a named specifier. */
+const MERGEABLE = new Set<RuntimeImport>(["canon", "canonMemo", "canonAlias", "default", "memoDefault", "canonAsMemo", "typeMemo", "memoAsCanon"]);
 
 /** The helper whose local name the import binds to something other than that helper. */
 const TAKEN_HELPER: Record<RuntimeImport, string | null> = {
@@ -606,6 +651,7 @@ function model(plan: Plan): Expected {
 	const attrs: Array<string> = [];
 	const deps: Array<string> = [];
 	let optOutFunctions = 0;
+	let shadowedCanon = 0;
 
 	const visitElement = (node: Element, off: boolean): void => {
 		if (node.kind !== "fragment") {
@@ -636,9 +682,11 @@ function model(plan: Plan): Expected {
 		if (body.inner !== null) {
 			if (optsOut(body.inner.directive)) optOutFunctions++;
 			const innerOff = off || optsOut(body.inner.directive);
+			const before = attrs.length + deps.length;
 			visitHooks(body.inner.hooks, innerOff);
 			if (body.inner.nested !== null) visitElement(body.inner.nested, innerOff);
 			visitElement(body.inner.root, innerOff);
+			if (body.inner.shadow?.name === "__haeshCanon") shadowedCanon += attrs.length + deps.length - before;
 		}
 		visitElement(body.root, off);
 	};
@@ -670,11 +718,15 @@ function model(plan: Plan): Expected {
 		imported === local ? imported : `${imported} as ${used.includes(local) ? FRESH : local}`,
 	);
 	const imports = [...new Set([...existing, ...used])];
+	const own = EXISTING_HELPERS[module.runtimeImport].filter(({ imported, local }) => imported === local).map(({ imported }) => imported);
+	const added = used.some((helper) => !own.includes(helper));
 	return {
 		sites: { memo: memo.sort(), attrs: attrs.sort(), deps: deps.sort(), imports: imports.sort(), canonTotal: attrs.length + deps.length },
 		names: namedExports(module),
 		optOutFunctions,
 		renderable: renderableNames(module),
+		shadowedCanon,
+		runtimeDeclarations: (module.runtimeImport === "none" ? 0 : 1) + (added && !MERGEABLE.has(module.runtimeImport) ? 1 : 0),
 	};
 }
 
@@ -701,6 +753,8 @@ function reached(plan: Plan, _trace: ReadonlyArray<Observation>, expected: Expec
 	const bound = plan.module.components.filter((entry) => BOUND_FORMS.has(entry.form) && expected.sites.memo.includes(entry.name));
 	if (bound.some((entry) => !entry.uses.before && !entry.uses.after)) states.push(CONST_NAMED);
 	if (bound.some((entry) => entry.uses.before || entry.uses.after)) states.push(CONST_RENAMED);
+	if (expected.shadowedCanon > 0) states.push(SHADOWED);
+	if (plan.module.runtimeImport !== "none" && expected.runtimeDeclarations === 2) states.push(ADDED_IMPORT);
 	return states;
 }
 
@@ -864,18 +918,29 @@ interface Binding {
 interface ImportObservation {
 	used: Array<string>;
 	bindings: Array<Binding>;
+	/** Helpers with a call whose callee resolves to a binding other than an import. */
+	stray: Array<string>;
+	/** Import declarations from a source ending in "/runtime". */
+	runtimeDeclarations: number;
 }
 
-/** Parsed strictly as an ES module: the helpers the output calls, and every import binding. */
+/** Parsed strictly as an ES module: the helpers the output calls, the bindings those calls resolve to, and every import binding. */
 function observeImports(code: string, id: string): ImportObservation {
 	const used = new Set<string>();
+	const stray = new Set<string>();
 	const bindings: Array<Binding> = [];
+	let runtimeDeclarations = 0;
 	traverse(parse(code, id, false), {
 		CallExpression(path) {
-			for (const name of ["__haeshMemo", "__haeshCanon"]) if (isCallTo(path.node, name)) used.add(name);
+			for (const name of ["__haeshMemo", "__haeshCanon"]) {
+				if (!isCallTo(path.node, name)) continue;
+				used.add(name);
+				if (path.scope.getBinding(name)?.kind !== "module") stray.add(name);
+			}
 		},
 		ImportDeclaration(path) {
 			const declaration = path.node;
+			if (declaration.source.value.endsWith("/runtime")) runtimeDeclarations++;
 			for (const specifier of declaration.specifiers) {
 				bindings.push({
 					local: specifier.local.name,
@@ -887,7 +952,7 @@ function observeImports(code: string, id: string): ImportObservation {
 			}
 		},
 	});
-	return { used: [...used].sort(), bindings };
+	return { used: [...used].sort(), bindings, stray: [...stray].sort(), runtimeDeclarations };
 }
 
 interface Rendered {
@@ -1047,6 +1112,7 @@ const L_RENDER = "same render";
 const L_COMPOSITION = "composition";
 const L_IMPORTS = "runtime import binding";
 const L_NAMES = "name";
+const L_MERGE = "runtime import merge";
 
 function idempotenceVerdict(value: IdempotenceObservation, law: string): Verdict {
 	return differs("idempotence", law, value.second, value.again, "the plugin changed its own output") ?? pass;
@@ -1139,12 +1205,23 @@ function checkImports(_plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
 			});
 		}
 	}
+	if (value.stray.length > 0) {
+		return violation("imports", "a helper call resolves to a local binding, not the runtime import", L_IMPORTS, { actual: value.stray, expected: [] });
+	}
 	const locals = value.bindings.map((binding) => binding.local);
 	const duplicates = locals.filter((local, index) => locals.indexOf(local) !== index);
 	if (duplicates.length > 0) return violation("imports", "a local name is imported twice", L_IMPORTS, { actual: duplicates, expected: [] });
 	const idempotence = read<IdempotenceObservation>(trace, "idempotence", L_IMPORTS);
 	if (isVerdict(idempotence)) return idempotence;
 	return idempotenceVerdict(idempotence, L_IMPORTS);
+}
+
+function checkMerge(_plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const value = read<ImportObservation>(trace, "imports", L_MERGE);
+	if (isVerdict(value)) return value;
+	return (
+		differs("imports", L_MERGE, value.runtimeDeclarations, expected.runtimeDeclarations, "the count of runtime import declarations differs") ?? pass
+	);
 }
 
 function checkNames(_plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
@@ -1354,8 +1431,9 @@ oracleProperty({
 	id: "haesh-transform-runtime-import",
 	law: {
 		statement:
-			"For every generated module and option combination, existing runtime imports included, the output parses as an ES module, every helper it calls (__haeshMemo, __haeshCanon) has exactly one value binding, imported under its own name from the runtime module (not type-only, not a namespace), no local name is imported twice, and a second run changes nothing.",
-		authority: "Approved by Martin Adamko, 2026-12-10 (requested by the transform-core session).",
+			"For every generated module and option combination, existing runtime imports included, the output parses as an ES module, every helper it calls (__haeshMemo, __haeshCanon) has exactly one value binding, imported under its own name from the runtime module (not type-only, not a namespace), every call of a helper name resolves to that import, also inside an inner function that declares the helper's name as a const, parameter or function, no local name is imported twice, and a second run changes nothing.",
+		authority:
+			"Approved by Martin Adamko, 2026-12-10 (requested by the transform-core session); the inner-scope clause approved by Martin Adamko, 2026-12-13.",
 		limits: 'The runtime module is any source ending in "/runtime".',
 	},
 	check: checkImports,
@@ -1368,6 +1446,37 @@ oracleProperty({
 				replace(trace, "imports", (value) => {
 					const entry = value as ImportObservation;
 					return { ...entry, bindings: [...entry.bindings, ...entry.bindings.filter((binding) => binding.local.startsWith("__haesh"))] };
+				}),
+		},
+		{
+			name: "a canon call resolves to an inner const named __haeshCanon",
+			law: L_IMPORTS,
+			history: { constructed: SHADOWS },
+			corrupt: (trace) => replace(trace, "imports", (value) => ({ ...(value as ImportObservation), stray: ["__haeshCanon"] })),
+		},
+	],
+});
+
+oracleProperty({
+	...shared,
+	owns: ["babel-plugin/src/index.ts#babelPluginHaesh"],
+	id: "haesh-transform-import-merge",
+	law: {
+		statement:
+			"For every generated module and option combination, the output has as many import declarations from the runtime module as the source when the source has a value import declaration from it without a namespace specifier, and one more when it has none such and the plugin adds a helper.",
+		authority: "Approved by Martin Adamko, 2026-12-13: the plugin adds helpers to an existing runtime import, not a second import declaration.",
+		limits: 'The runtime module is any source ending in "/runtime". Sources have at most one runtime import declaration. Grammar limits as in the header.',
+	},
+	check: checkMerge,
+	calibrations: [
+		{
+			name: "a second runtime import declaration beside import { __haeshCanon }",
+			law: L_MERGE,
+			history: { constructed: EXISTING_CANON },
+			corrupt: (trace) =>
+				replace(trace, "imports", (value) => {
+					const entry = value as ImportObservation;
+					return { ...entry, runtimeDeclarations: entry.runtimeDeclarations + 1 };
 				}),
 		},
 	],
