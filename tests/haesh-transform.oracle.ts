@@ -10,7 +10,8 @@ use: `transform-core/src/index.ts#isOptedOut`, `#isComponentName`,
 ```ts
 transformSync(code, { plugins: [[haesh, { memo, canonicalizeJsxProps, canonicalizeHookDeps }]] })
 // function App() { return <div style={{ a: 1 }} /> }
-// → const App = __haeshMemo(function App() { return <div style={__haeshCanon({ a: 1 })} /> })
+// → function App() { return <div style={__haeshCanon({ a: 1 })} /> }
+//   App = __haeshMemo(App)
 transform(code, id, options) // → null when nothing was wrapped, else { code, map }
 ```
 
@@ -41,7 +42,9 @@ skip, JSX with literal, identifier, object and array attribute values, `key`,
 `ref`, spread and valueless attributes, hook calls with dependency arrays
 that mix primitives, identifiers, literals, holes and spread, the directive
 as file directive and as function directive, an existing runtime import
-in five shapes, and each option set, omitted or not. Every module also has
+in five shapes, module-level uses of a component name (a reference before a
+hoisted declaration, a `displayName` assignment and a JSX element after any
+declaration, a reassignment after a hoisted declaration), and each option set, omitted or not. Every module also has
 `let Empty;`, `export class Klass {}`, a `useMemo()` call without
 arguments and a `React[useMemo](...)` call; the model numbers only hook
 calls with arguments. Hook callees `getHook()` and `hooks[0]` (rare) call
@@ -89,6 +92,7 @@ import type {
 	ObjectExpr,
 	PropAttr,
 	RuntimeImport,
+	Uses,
 } from "./jsx-module.arbitrary.ts";
 
 const ORACLE_RUNS = oracleRuns(15);
@@ -154,11 +158,14 @@ const block = (root: Element, rest: { directive?: Directive; hooks?: Array<Hook>
 });
 const innerOf = (root: Element, rest: Partial<Inner> = {}): Inner => ({ name: "inner", directive: "none", hooks: [], nested: null, root, ...rest });
 
+const NO_USES: Uses = { before: false, after: false, reassign: false };
+const EVERY_USE: Uses = { before: true, after: true, reassign: true };
+
 const EVERY_FORM_COMPONENTS: Array<Component> = [
 	{
 		name: "C",
 		form: "function",
-		modifier: "plain",
+		modifier: "plain", uses: NO_USES,
 		body: block(
 			host(
 				attrsOf(
@@ -190,30 +197,30 @@ const EVERY_FORM_COMPONENTS: Array<Component> = [
 			},
 		),
 	},
-	{ name: "C", form: "const-arrow", modifier: "plain", body: { kind: "expression", root: show(attrsOf([prop(arr(lit(1), lit(0)))])) } },
+	{ name: "C", form: "const-arrow", modifier: "plain", uses: NO_USES, body: { kind: "expression", root: show(attrsOf([prop(arr(lit(1), lit(0)))])) } },
 	{
 		name: "C",
 		form: "const-pair",
-		modifier: "plain",
+		modifier: "plain", uses: NO_USES,
 		body: block(show(attrsOf([prop(obj({ a: ident("p_list") }))])), {
 			directive: "strict",
 			hooks: [hookOf("getHook()", [ident("p_label"), obj({ b: lit(1) })]), hookOf("hooks[0]", [ident("p_label"), obj({ b: lit(1) })])],
 			inner: innerOf(host(attrsOf([prop(arr())])), { name: "Inner", hooks: [hookOf("useLayoutEffect", [ident("p_local")])] }),
 		}),
 	},
-	{ name: "helper", form: "function", modifier: "plain", body: block(show(attrsOf([prop(obj({ a: lit(0) }))]))) },
-	{ name: "C", form: "export-function", modifier: "async", body: block(host(attrsOf([prop(obj({}))]))) },
-	{ name: "C", form: "memo-call", modifier: "plain", body: block(show(attrsOf([prop(arr(lit(2.5)))]))) },
-	{ name: "C", form: "wrap-call", modifier: "plain", body: block(show(attrsOf([prop(obj({ b: lit(true) }))]))) },
-	{ name: "C", form: "export-const", modifier: "plain", body: { kind: "noJsx" } },
+	{ name: "helper", form: "function", modifier: "plain", uses: NO_USES, body: block(show(attrsOf([prop(obj({ a: lit(0) }))]))) },
+	{ name: "C", form: "export-function", modifier: "async", uses: NO_USES, body: block(host(attrsOf([prop(obj({}))]))) },
+	{ name: "C", form: "memo-call", modifier: "plain", uses: NO_USES, body: block(show(attrsOf([prop(arr(lit(2.5)))]))) },
+	{ name: "C", form: "wrap-call", modifier: "plain", uses: NO_USES, body: block(show(attrsOf([prop(obj({ b: lit(true) }))]))) },
+	{ name: "C", form: "export-const", modifier: "plain", uses: NO_USES, body: { kind: "noJsx" } },
 	{
 		name: "C",
 		form: "let-arrow",
-		modifier: "plain",
+		modifier: "plain", uses: NO_USES,
 		body: block(show(attrsOf([prop(obj({ a: lit(false) }))])), { directive: "noHaesh", hooks: [hookOf("useMemo", [ident("p_local")])] }),
 	},
-	{ name: "C", form: "const-function", modifier: "generator", body: block(host(attrsOf([prop(arr())]))) },
-	{ name: "C", form: "export-const", modifier: "plain", body: block(show(attrsOf([prop(obj({ c: lit(null) }))]))) },
+	{ name: "C", form: "const-function", modifier: "generator", uses: NO_USES, body: block(host(attrsOf([prop(arr())]))) },
+	{ name: "C", form: "export-const", modifier: "plain", uses: NO_USES, body: block(show(attrsOf([prop(obj({ c: lit(null) }))]))) },
 ];
 
 const EVERY_FORM_MODULE: JsxModule = {
@@ -222,19 +229,36 @@ const EVERY_FORM_MODULE: JsxModule = {
 	components: EVERY_FORM_COMPONENTS,
 	defaultComponent: {
 		name: null,
-		modifier: "plain",
+		modifier: "plain", uses: NO_USES,
 		body: block(show(attrsOf([prop(arr(ident("p_label")))])), { hooks: [hookOf("useInsertionEffect", [ident("p_local")])] }),
 	},
 };
 
 /** One component that needs both helpers under memo and canonicalizeJsxProps. */
 function oneComponent(runtimeImport: RuntimeImport, body: Extract<Body, { kind: "block" }>): JsxModule {
-	return { fileDirective: "none", runtimeImport, components: [{ name: "C", form: "function", modifier: "plain", body }], defaultComponent: null };
+	return { fileDirective: "none", runtimeImport, components: [{ name: "C", form: "function", modifier: "plain", uses: NO_USES, body }], defaultComponent: null };
 }
 
 const OBJECT_PROP = block(host(attrsOf([prop(obj({ a: lit(1) }))])));
 const OMITTED: Options = {};
 const MEMO_AND_CANON: Options = { ...ALL_OFF, memo: true, canonicalizeJsxProps: true };
+
+const HOISTED_USES: JsxModule = {
+	fileDirective: "none",
+	runtimeImport: "none",
+	components: [
+		{ name: "C", form: "function", modifier: "plain", uses: EVERY_USE, body: OBJECT_PROP },
+		{ name: "C", form: "export-function", modifier: "plain", uses: EVERY_USE, body: OBJECT_PROP },
+		{ name: "C", form: "const-arrow", modifier: "plain", uses: EVERY_USE, body: OBJECT_PROP },
+	],
+	defaultComponent: null,
+};
+const DEFAULT_USES: JsxModule = {
+	fileDirective: "none",
+	runtimeImport: "none",
+	components: [{ name: "C", form: "const-arrow", modifier: "plain", uses: NO_USES, body: OBJECT_PROP }],
+	defaultComponent: { name: "CDefault", modifier: "plain", uses: EVERY_USE, body: OBJECT_PROP },
+};
 
 const MEMO_SITE = "memo site";
 const PROP_SITE = "jsx prop site";
@@ -243,7 +267,9 @@ const FILE_DIRECTIVE = "file directive";
 const FUNCTION_DIRECTIVE = "function directive";
 const NO_SITE = "no site";
 const EXISTING_IMPORT = "existing runtime import";
-const STATES = [MEMO_SITE, PROP_SITE, DEP_SITE, FILE_DIRECTIVE, FUNCTION_DIRECTIVE, NO_SITE, EXISTING_IMPORT];
+const USE_BEFORE = "module-level use before a hoisted declaration";
+const USE_AFTER = "module-level use after a declaration";
+const STATES = [MEMO_SITE, PROP_SITE, DEP_SITE, FILE_DIRECTIVE, FUNCTION_DIRECTIVE, NO_SITE, EXISTING_IMPORT, USE_BEFORE, USE_AFTER];
 
 function built(module: JsxModule, options: Options) {
 	return (generated: History): History => ({ module, options, id: generated.id, props: PROPS });
@@ -299,10 +325,10 @@ const constructed = [
 				fileDirective: "none",
 				runtimeImport: "none",
 				components: [
-					{ name: "C", form: "function", modifier: "plain", body: { ...OBJECT_PROP, directive: "noHaesh" } },
-					{ name: "C", form: "export-function", modifier: "plain", body: { ...OBJECT_PROP, directive: "noHaesh" } },
+					{ name: "C", form: "function", modifier: "plain", uses: NO_USES, body: { ...OBJECT_PROP, directive: "noHaesh" } },
+					{ name: "C", form: "export-function", modifier: "plain", uses: NO_USES, body: { ...OBJECT_PROP, directive: "noHaesh" } },
 				],
-				defaultComponent: { name: null, modifier: "plain", body: { ...OBJECT_PROP, directive: "noHaesh" } },
+				defaultComponent: { name: null, modifier: "plain", uses: NO_USES, body: { ...OBJECT_PROP, directive: "noHaesh" } },
 			},
 			ALL_ON,
 		),
@@ -315,13 +341,23 @@ const constructed = [
 				fileDirective: "none",
 				runtimeImport: "none",
 				components: [
-					{ name: "C", form: "function", modifier: "plain", body: { kind: "noJsx" } },
-					{ name: "C", form: "export-function", modifier: "plain", body: { kind: "noJsx" } },
+					{ name: "C", form: "function", modifier: "plain", uses: NO_USES, body: { kind: "noJsx" } },
+					{ name: "C", form: "export-function", modifier: "plain", uses: NO_USES, body: { kind: "noJsx" } },
 				],
-				defaultComponent: { name: null, modifier: "plain", body: { kind: "noJsx" } },
+				defaultComponent: { name: null, modifier: "plain", uses: NO_USES, body: { kind: "noJsx" } },
 			},
 			ALL_ON,
 		),
+	},
+	{
+		name: "module-level uses of function, exported and const components, memo on",
+		enters: [MEMO_SITE, USE_BEFORE, USE_AFTER],
+		build: built(HOISTED_USES, { ...ALL_OFF, memo: true }),
+	},
+	{
+		name: "module-level uses of the named default export, memo on",
+		enters: [MEMO_SITE, USE_BEFORE, USE_AFTER],
+		build: built(DEFAULT_USES, { ...ALL_OFF, memo: true }),
 	},
 	{
 		name: "fragment root and async default export, all options on",
@@ -330,8 +366,8 @@ const constructed = [
 			{
 				fileDirective: "none",
 				runtimeImport: "none",
-				components: [{ name: "C", form: "function", modifier: "plain", body: block({ kind: "fragment", children: [host(attrsOf([]))] }) }],
-				defaultComponent: { name: null, modifier: "async", body: block(host(attrsOf([]))) },
+				components: [{ name: "C", form: "function", modifier: "plain", uses: NO_USES, body: block({ kind: "fragment", children: [host(attrsOf([]))] }) }],
+				defaultComponent: { name: null, modifier: "async", uses: NO_USES, body: block(host(attrsOf([]))) },
 			},
 			ALL_ON,
 		),
@@ -494,6 +530,10 @@ function reached(plan: Plan, _trace: ReadonlyArray<Observation>, expected: Expec
 	if (expected.optOutFunctions > 0) states.push(FUNCTION_DIRECTIVE);
 	if (siteCount(expected) === 0) states.push(NO_SITE);
 	if (EXISTING_HELPERS[plan.module.runtimeImport].length > 0) states.push(EXISTING_IMPORT);
+	const named = plan.module.defaultComponent?.name == null ? [] : [plan.module.defaultComponent];
+	const hoisted = [...plan.module.components.filter((entry) => entry.form === "function" || entry.form === "export-function"), ...named];
+	if (hoisted.some((entry) => entry.uses.before)) states.push(USE_BEFORE);
+	if ([...plan.module.components, ...named].some((entry) => entry.uses.after) || hoisted.some((entry) => entry.uses.reassign)) states.push(USE_AFTER);
 	return states;
 }
 
@@ -567,6 +607,10 @@ function attributeName(node: t.JSXAttribute): string {
 function memoSite(path: NodePath<t.CallExpression>): string {
 	const parent = path.parentPath;
 	if (parent?.isExportDefaultDeclaration()) return "default";
+	if (parent?.isAssignmentExpression() && t.isIdentifier(parent.node.left) && parent.parentPath?.parentPath?.isProgram() === true) {
+		const declared = parent.scope.getBinding(parent.node.left.name)?.path.parentPath;
+		return declared?.isExportDefaultDeclaration() === true ? "default" : parent.node.left.name;
+	}
 	if (parent?.isVariableDeclarator() && t.isIdentifier(parent.node.id)) {
 		const owner = parent.parentPath?.parentPath;
 		const topLevel = owner?.isProgram() === true || (owner?.isExportNamedDeclaration() === true && owner.parentPath?.isProgram() === true);

@@ -32,10 +32,10 @@ function canonCount(out: string | null): number {
 }
 
 describe("component wrapping (memo)", () => {
-	test("1. export function App wrapped as export const App = __haeshMemo(function App", () => {
+	test("1. export function App is kept and reassigned as App = __haeshMemo(App)", () => {
 		const out = run(`export function App() { return <div/> }`);
-		expect(out).toContain("__haeshMemo(function App");
-		expect(out).toContain("export const App =");
+		expect(out).toContain("export function App(");
+		expect(out).toContain("App = __haeshMemo(App);");
 	});
 
 	test("2. const Button = (props) => <button/> is wrapped", () => {
@@ -44,9 +44,10 @@ describe("component wrapping (memo)", () => {
 		expect(out).toContain("const Button =");
 	});
 
-	test("3. export default function App wrapped", () => {
+	test("3. export default function App is kept and reassigned as App = __haeshMemo(App)", () => {
 		const out = run(`export default function App() { return <div/> }`);
-		expect(out).toContain("export default __haeshMemo(function App");
+		expect(out).toContain("export default function App(");
+		expect(out).toContain("App = __haeshMemo(App);");
 	});
 
 	test("4. lowercase function is NOT wrapped (lowercase = not a component)", () => {
@@ -148,7 +149,7 @@ describe("toggles", () => {
 describe("typescript", () => {
 	test("10. TypeScript syntax survives", () => {
 		const out = run(`export function App({ x }: { x: number }) { return <div>{x}</div> }`);
-		expect(out).toContain("__haeshMemo(function App");
+		expect(out).toContain("App = __haeshMemo(App);");
 	});
 });
 
@@ -212,8 +213,8 @@ describe("directive escape hatches", () => {
 			all
 		);
 		expect(out).toContain("function A(");
-		expect(out).not.toContain("__haeshMemo(function A");
-		expect(out).toContain("__haeshMemo(function B");
+		expect(out).not.toContain("A = __haeshMemo(A);");
+		expect(out).toContain("B = __haeshMemo(B);");
 		expect(canonCount(out)).toBe(2);
 	});
 
@@ -223,7 +224,7 @@ describe("directive escape hatches", () => {
 				`export function B(){ return <div style={{b:2}} /> }`,
 			all
 		);
-		expect(out).not.toContain("__haeshMemo(function A");
+		expect(out).not.toContain("A = __haeshMemo(A);");
 		expect(canonCount(out)).toBe(1);
 	});
 });

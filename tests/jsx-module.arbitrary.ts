@@ -166,6 +166,22 @@ export interface NoJsxBody {
 
 export type Body = BlockBody | ExpressionBody | NoJsxBody;
 
+/**
+ * Module-level statements that name the component. `before` prints
+ * `const before<name> = [<name>];` before the declaration when the name is
+ * hoisted (`function`, `export-function`, a named default), else after it.
+ * `after` prints `<name>.displayName = "<name>";` and
+ * `const element<name> = <<name> />;` after the declaration. `reassign`
+ * prints `<name> = wrap(<name>);` after a hoisted declaration, and nothing
+ * for other forms, whose name may be a `const`. The anonymous default has no
+ * name, so it prints none of them.
+ */
+export interface Uses {
+	before: boolean;
+	after: boolean;
+	reassign: boolean;
+}
+
 export type ArrowForm = "const-arrow" | "let-arrow" | "const-pair" | "export-const" | "memo-call";
 export type FunctionForm = "function" | "const-function" | "export-function" | "wrap-call";
 
@@ -174,6 +190,7 @@ export interface ArrowComponent {
 	form: ArrowForm;
 	modifier: "plain" | "async";
 	body: Body;
+	uses: Uses;
 }
 
 export interface FunctionComponent {
@@ -181,6 +198,7 @@ export interface FunctionComponent {
 	form: FunctionForm;
 	modifier: "plain" | "async" | "generator";
 	body: BlockBody | NoJsxBody;
+	uses: Uses;
 }
 
 export type Component = ArrowComponent | FunctionComponent;
@@ -190,6 +208,7 @@ export interface DefaultComponent {
 	name: string | null;
 	modifier: "plain" | "async" | "generator";
 	body: BlockBody | NoJsxBody;
+	uses: Uses;
 }
 
 export type FileDirective = "none" | "first" | "afterStrict";
@@ -315,12 +334,14 @@ const blockBody: fc.Arbitrary<BlockBody> = fc.record({
 const expressionBody: fc.Arbitrary<ExpressionBody> = fc.record({ kind: fc.constant("expression" as const), root: element1 });
 const noJsxBody: fc.Arbitrary<NoJsxBody> = fc.record({ kind: fc.constant("noJsx" as const) });
 const componentName = weighted(["C", 3], ["helper", 1]);
+const uses: fc.Arbitrary<Uses> = fc.record({ before: fc.boolean(), after: fc.boolean(), reassign: fc.boolean() });
 
 const arrowComponent: fc.Arbitrary<Component> = fc.record({
 	name: componentName,
 	form: fc.constantFrom<ArrowForm>("const-arrow", "let-arrow", "const-pair", "export-const", "memo-call"),
 	modifier: weighted<ArrowComponent["modifier"]>(["plain", 3], ["async", 1]),
 	body: fc.oneof({ weight: 4, arbitrary: blockBody }, { weight: 2, arbitrary: expressionBody }, { weight: 1, arbitrary: noJsxBody }),
+	uses,
 });
 
 const functionModifier = weighted<FunctionComponent["modifier"]>(["plain", 6], ["async", 1], ["generator", 1]);
@@ -331,12 +352,14 @@ const functionComponent: fc.Arbitrary<Component> = fc.record({
 	form: fc.constantFrom<FunctionForm>("function", "const-function", "export-function", "wrap-call"),
 	modifier: functionModifier,
 	body: functionBody,
+	uses,
 });
 
 const defaultComponent: fc.Arbitrary<DefaultComponent> = fc.record({
 	name: fc.constantFrom<string | null>(null, "CDefault", "helperDefault"),
 	modifier: functionModifier,
 	body: functionBody,
+	uses,
 });
 
 export const jsxModule: fc.Arbitrary<JsxModule> = fc.record({
@@ -517,7 +540,27 @@ function printFunction(name: string | null, modifier: DefaultComponent["modifier
 	return `${prefix}function${star}${name === null ? " " : ` ${name}`}(props) ${printBlock(body)}`;
 }
 
+function printUses(name: string, value: Uses, hoisted: boolean): { before: string; after: string } {
+	const before = value.before ? `const before${name} = [${name}];\n` : "";
+	const after = value.after ? `${name}.displayName = "${name}";\nconst element${name} = <${name} />;\n` : "";
+	const reassign = value.reassign ? `${name} = wrap(${name});\n` : "";
+	return hoisted ? { before, after: `${reassign}${after}` } : { before: "", after: `${before}${after}` };
+}
+
 function printComponent(entry: Component, index: number): string {
+	const hoisted = entry.form === "function" || entry.form === "export-function";
+	const printedUses = printUses(entry.name, entry.uses, hoisted);
+	return `${printedUses.before}${printDeclaration(entry, index)}${printedUses.after}`;
+}
+
+function printDefault(entry: DefaultComponent): string {
+	const declaration = `export default ${printFunction(entry.name, entry.modifier, entry.body)}\n`;
+	if (entry.name === null) return declaration;
+	const printedUses = printUses(entry.name, entry.uses, true);
+	return `${printedUses.before}${declaration}${printedUses.after}`;
+}
+
+function printDeclaration(entry: Component, index: number): string {
 	switch (entry.form) {
 		case "function":
 			return `${printFunction(entry.name, entry.modifier, entry.body)}\n`;
@@ -587,10 +630,7 @@ export function renderModule(module: JsxModule): string {
 	const fileDirective =
 		module.fileDirective === "first" ? '"use no haesh";\n' : module.fileDirective === "afterStrict" ? '"use strict";\n"use no haesh";\n' : "";
 	const components = module.components.map(printComponent).join("");
-	const defaultText =
-		module.defaultComponent === null
-			? ""
-			: `export default ${printFunction(module.defaultComponent.name, module.defaultComponent.modifier, module.defaultComponent.body)}\n`;
+	const defaultText = module.defaultComponent === null ? "" : printDefault(module.defaultComponent);
 	const exported = [
 		"Show",
 		...module.components

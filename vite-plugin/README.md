@@ -46,7 +46,8 @@ Every function component gets wrapped:
 ```tsx
 export function App(props) { return <div/>; }
 // becomes
-export const App = __haeshMemo(function App(props) { return <div/>; });
+export function App(props) { return <div/>; }
+App = __haeshMemo(App);
 ```
 
 `__haeshMemo` is `React.memo(Component, __haeshPropsEqual)`. The comparator walks props shallowly: `Object.is` first, and where that fails on plain objects/arrays it compares canonical references — `æ(prev.x) === æ(next.x)`. Structurally-equal-but-fresh props (`style={{...}}`, `items={data.map(...)}`) no longer defeat memoization.
