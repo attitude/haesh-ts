@@ -6,6 +6,7 @@ const IS_ARRAY = Array.isArray;
 
 const SEED_OBJECT = 0x2545f491;
 const SEED_ARRAY = 0x6c8e9cf5;
+const SEED_UNORDERED = 0x1b873593;
 const HASH_TRUE = 0x6a09e667;
 const HASH_FALSE = 0x3c6ef372;
 const HASH_UNDEFINED = 0x510e527f;
@@ -19,7 +20,6 @@ const FLOAT_WORDS = new Int32Array(FLOAT.buffer);
 
 export interface CreateOptions<Leaf extends object = Function> {
 	freeze?: boolean;
-	sortArrays?: boolean;
 	/**
 	 * Keys a nested object that is not a plain record or an array, functions
 	 * included. Return the value itself to match it by instance; return a
@@ -198,15 +198,21 @@ export interface Haesh<Leaf extends object = Function> {
 }
 
 /**
+ * Marks an array as an unordered multiset for the instance that returned it,
+ * and returns the array itself. Throws a TypeError for a result of that
+ * instance's `æ`: copy it first.
+ */
+export type Unordered = <T extends readonly unknown[]>(array: T) => T;
+
+/**
  * `Leaf` types the nested objects that `æ` accepts besides records, tuples
  * and primitives. It is inferred from the parameter type of the `leaf`
  * option, for example `leaf: (value: Date | Function) => ...`.
  */
 export function createHaesh<Leaf extends object = Function>(
 	options: CreateOptions<Leaf> = {}
-): readonly [Haesh<Leaf>, () => void] {
+): readonly [haesh: Haesh<Leaf>, destroy: () => void, unordered: Unordered] {
 	const freeze = options.freeze ?? false;
-	const sortArrays = options.sortArrays ?? false;
 	const leafKeyOf = (options.leaf ?? defaultLeaf) as (value: object) => unknown;
 	const seed = (Math.random() * 0x100000000) | 0;
 
@@ -224,6 +230,7 @@ export function createHaesh<Leaf extends object = Function>(
 	let nextId = 0;
 	let canonical: unknown;
 	let identityIds = new WeakMap<object, number>();
+	let marked = new WeakSet<object>();
 	const walkKeys = new Map<object, KeyEntry>();
 	const createdKeys: KeyEntry[] = [];
 	const replacedKeyEntries: KeyEntry[] = [];
@@ -436,44 +443,66 @@ export function createHaesh<Leaf extends object = Function>(
 		return entry.id;
 	}
 
-	function sameItems(node: unknown[], base: number, order: number[] | undefined, stored: number[] | undefined): boolean {
-		if (order === undefined) {
-			for (let i = 0; i < node.length; i++) {
-				if (!sameValueZero(node[i], valueStack[base + i])) return false;
-			}
-			return true;
-		}
-		for (let i = 0; i < node.length; i++) {
-			if (!sameValueZero(node[(stored as number[])[i]], valueStack[base + order[i]])) return false;
-		}
-		return true;
+	function sameItems(node: unknown[], base: number): boolean {
+		let i = 0;
+		for (; i < node.length; i++) if (!sameValueZero(node[i], valueStack[base + i])) break;
+		return i === node.length;
+	}
+
+	function sameMembers(node: unknown[], base: number, order: number[], stored: number[]): boolean {
+		let i = 0;
+		for (; i < node.length; i++) if (!sameValueZero(node[stored[i]], valueStack[base + order[i]])) break;
+		return i === node.length;
 	}
 
 	function hashOfArray(value: unknown[]): number {
 		const length = value.length;
 		const base = stackTop;
 		let hash = mix(SEED_ARRAY ^ seed, length);
-		let order: number[] | undefined;
-		if (sortArrays && length > 1) {
-			order = new Array(length);
-			for (let i = 0; i < length; i++) {
-				hashStack[i + base] = hashOf(value[i]);
-				valueStack[stackTop++] = canonical;
-				order[i] = i;
-			}
-			sortBase = base;
-			order.sort(compareSlots);
-			for (let i = 0; i < length; i++) hash = mix(hash, hashStack[base + order[i]]);
-		} else {
-			for (let i = 0; i < length; i++) {
-				hash = mix(hash, hashOf(value[i]));
-				valueStack[stackTop++] = canonical;
-			}
+		for (let i = 0; i < length; i++) {
+			hash = mix(hash, hashOf(value[i]));
+			valueStack[stackTop++] = canonical;
 		}
 
 		for (let entry = table.get(hash); entry !== undefined; entry = entry.next) {
 			const node = entry.deref();
-			if (node !== undefined && IS_ARRAY(node) && node.length === length && sameItems(node, base, order, entry.order)) {
+			if (
+				node !== undefined &&
+				entry.order === undefined &&
+				IS_ARRAY(node) &&
+				node.length === length &&
+				sameItems(node, base)
+			) {
+				clearSlots(base);
+				canonical = node;
+				return entry.id;
+			}
+		}
+
+		const copy = new Array(length);
+		for (let i = 0; i < length; i++) copy[i] = valueStack[base + i];
+		const entry = store(freeze ? Object.freeze(copy) : copy, hash, length, base);
+		clearSlots(base);
+		return entry.id;
+	}
+
+	function hashOfUnordered(value: unknown[]): number {
+		const length = value.length;
+		const base = stackTop;
+		const order = new Array<number>(length);
+		for (let i = 0; i < length; i++) {
+			hashStack[i + base] = hashOf(value[i]);
+			valueStack[stackTop++] = canonical;
+			order[i] = i;
+		}
+		sortBase = base;
+		order.sort(compareSlots);
+		let hash = mix(SEED_UNORDERED ^ seed, length);
+		for (let i = 0; i < length; i++) hash = mix(hash, hashStack[base + order[i]]);
+
+		for (let entry = table.get(hash); entry !== undefined; entry = entry.next) {
+			const node = entry.deref() as unknown[] | undefined;
+			if (node !== undefined && entry.order !== undefined && node.length === length && sameMembers(node, base, order, entry.order)) {
 				clearSlots(base);
 				canonical = node;
 				return entry.id;
@@ -533,7 +562,7 @@ export function createHaesh<Leaf extends object = Function>(
 					canonical = value;
 					return known.id;
 				}
-				if (IS_ARRAY(value)) return hashOfArray(value);
+				if (IS_ARRAY(value)) return marked.has(value) ? hashOfUnordered(value) : hashOfArray(value);
 				if (isRecord(value)) return hashOfObject(value as Record<string, unknown>);
 				return hashOfLeaf(value);
 			}
@@ -583,7 +612,8 @@ export function createHaesh<Leaf extends object = Function>(
 	function canonicalArrayWith(value: unknown[], previous: unknown[]): unknown {
 		const length = value.length;
 		const base = stackTop;
-		let changed = length !== previous.length;
+		const isUnordered = marked.has(value);
+		let changed = length !== previous.length || isUnordered !== ((nodeEntries.get(previous) as NodeEntry).order !== undefined);
 		for (let i = 0; i < length; i++) {
 			const before = previous[i];
 			const child = canonicalWith(value[i], before);
@@ -597,6 +627,7 @@ export function createHaesh<Leaf extends object = Function>(
 		const shallow = new Array(length);
 		for (let i = 0; i < length; i++) shallow[i] = valueStack[base + i];
 		clearSlots(base);
+		if (isUnordered) marked.add(shallow);
 		hashOf(shallow);
 		return canonical;
 	}
@@ -709,13 +740,23 @@ export function createHaesh<Leaf extends object = Function>(
 		table = new Map();
 		nodeEntries = new WeakMap();
 		identityIds = new WeakMap();
+		marked = new WeakSet();
 		state.node_table = table;
 		state.node_entry_Map = nodeEntries;
 		state.leaf_key_Map = new Map();
 		state.input_node_Map = new WeakMap();
 	}
 
-	return [haesh, destroy] as const;
+	function unordered<T extends readonly unknown[]>(array: T): T {
+		if (nodeEntries.has(array)) {
+			throw new TypeError("haesh cannot mark a result of æ as unordered; copy it first: unordered([...array])");
+		}
+		marked.add(array);
+		state.input_node_Map.delete(array);
+		return array;
+	}
+
+	return [haesh, destroy, unordered] as const;
 }
 
 export type Primitive =

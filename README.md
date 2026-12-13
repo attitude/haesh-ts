@@ -6,7 +6,7 @@
 A tiny library for stable object and array references — Records and Tuples without custom classes. Call `æ` twice with structurally equal data and you get the same reference back (`===`), so memoized components and effects can skip work.
 
 - **Records** (objects) are unordered: `æ({ a: 1, b: 2 }) === æ({ b: 2, a: 1 })`
-- **Tuples** (arrays) are ordered: `æ([1, 2, 3]) !== æ([3, 2, 1])`
+- **Tuples** (arrays) are ordered: `æ([1, 2, 3]) !== æ([3, 2, 1])`. Mark an array with [`unordered`](#unorderedarray) to compare it as a multiset
 - Nested values are canonicalized automatically and shared: `æ({ a: { b: 1 } }).a === æ({ b: 1 })`
 - Functions are allowed as values and matched by instance: two function instances are never equal, even with the same source
 - Memory is reclaimed automatically: canonical values are held via `WeakRef` and dropped once nothing references them — no timers, no manual cleanup needed
@@ -17,7 +17,7 @@ A tiny library for stable object and array references — Records and Tuples wit
 ```ts
 import { createHaesh } from "haesh";
 
-export const [æ, destroy] = createHaesh();
+export const [æ, destroy, unordered] = createHaesh();
 
 export function App(props) {
 	return (
@@ -31,13 +31,11 @@ export function App(props) {
 ### `createHaesh(options?)`
 
 ```ts
-const [æ, destroy] = createHaesh({
+const [æ, destroy, unordered] = createHaesh({
 	// Freeze canonical values at runtime. Default: false — immutability is
 	// enforced statically: æ returns ReadonlyDeep<T>, so TypeScript stops
 	// mutation at compile time without the runtime cost of Object.freeze.
 	freeze: false,
-	// Treat arrays as unordered multisets instead of ordered Tuples.
-	sortArrays: false, // default: false
 	// Key nested objects that are not plain records or arrays (see below).
 	leaf: (value) => value,
 	// Optional reference to the internal state (tests, debugging)
@@ -80,7 +78,7 @@ Returns the canonical reference for `value`, typed `ReadonlyDeep<T>`. `createHae
 - `æ` compares `value` with `previous`. It returns each equal object or array from `previous` without a new hash. When a part changed, `æ` hashes that part and its direct values again.
 - `æ` ignores a `previous` that is not a canonical result of the same instance. This includes a plain object, a value from a different instance, and a value from before `destroy()`.
 - `previous` does not change the result: `æ(value, previous) === æ(value)`.
-- With `sortArrays`, the hint saves work only when array items keep their positions. A reordered array that is equal to the previous one still gets the previous result, but it is sorted and hashed again.
+- The hint pairs array items by position, also in unordered arrays. A reordered unordered array that is equal to the previous one still gets the previous result, but it is sorted and hashed again.
 
 ```ts
 const next = æ(nextState, previousState);
@@ -89,6 +87,26 @@ const next = æ(nextState, previousState);
 ### `destroy()`
 
 Clears all internal state. Usable directly as a React `useEffect` cleanup. Usually unnecessary — unreferenced values are garbage collected automatically.
+
+### `unordered(array)`
+
+Marks an array as an unordered multiset for the instance that returned `unordered`, and returns the same array unchanged. `æ` then compares its items in any order and counts repeats:
+
+```ts
+const [æ, , unordered] = createHaesh();
+
+æ(unordered([1, 2, 2])) === æ(unordered([2, 1, 2])); // true
+æ(unordered([1, 2])) !== æ(unordered([1, 2, 2])); // true
+æ(unordered([1, 2])) !== æ([1, 2]); // true, also for empty arrays
+æ({ tags: unordered(["b", "a"]) }).tags; // ["b", "a"]: the order first seen
+```
+
+- The mark is shallow: arrays inside a marked array stay tuples until you mark them too.
+- The mark belongs to the array instance. A copy such as `[...array]` is a tuple again.
+- `unordered` throws a `TypeError` for a result of `æ`, also a nested one, and changes nothing. Copy it first: `unordered([...result])`.
+- Mark an array before you hash its parent. A parent input hashed before its child was marked keeps its result; hash a new parent object.
+- Each instance keeps its own marks: another instance hashes the array as a tuple, and `destroy()` drops the marks made before it.
+- The result keeps the order of the first equal array the instance saw.
 
 ## Performance
 
