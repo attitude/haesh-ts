@@ -180,7 +180,7 @@ The plugins add `haesh-react/runtime` imports to your source files. Install `hae
 | `bun run test` | Runs the Bun tests of the core and of every package. Run `bun run dist` first: `haesh-react` imports `haesh` from `dist/` |
 | `bun run test:packages` | Builds `dist/`, then type-checks and tests each package |
 | `bun run test:oracle` | Runs the oracle laws in `tests/*.oracle.ts` with Vitest |
-| `bun run test:gaps` | Runs mutation testing on the core, `transform-core` and `babel-plugin`, and reports changes that no oracle law catches. A full run judges about 700 mutants and takes more than 3 hours on an Apple M5 |
+| `bun run test:gaps` | Runs mutation testing on the core, `transform-core` and `babel-plugin`, and reports changes that no oracle law catches. A full run takes more than an hour on an Apple M5 |
 | `bun run test:gaps:diff` | Runs the same check on only the lines changed against `origin/main`. A change the size of #27, #28 and #29 gives about 50 mutants and takes about 6 minutes on an Apple M5 |
 | `bun run bench:compare <ref>` | Runs the benchmarks seven times on the core of `<ref>` and of the working tree, runs a benchmark with a case over its limit seven more times, and fails if a case is still more than 10% slower or uses more than 2% more heap. A Bun case of `benchmark.wide.ts` must also be more than 250 ns slower to fail, because runner noise moved its cases of width 4 by up to 189 ns. Node rows are printed but not checked, because one Node process can run a case two times slower than the next. The pull request check runs it against the base commit |
 | `bun run typecheck` | Type-checks `src/` and `tests/` |
