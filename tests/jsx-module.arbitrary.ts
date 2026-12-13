@@ -178,9 +178,10 @@ export type Body = BlockBody | ExpressionBody | NoJsxBody;
 
 /**
  * Module-level statements that name the component. `before` prints
- * `const before<name> = [<name>];` before the declaration when the name is
- * hoisted (`function`, `export-function`, a named default), else after it.
- * `after` prints `<name>.displayName = "<name>";` and
+ * `<name>.displayName = "<name> before";` and `const before<name> = [<name>];`
+ * before the declaration when the name is hoisted (`function`,
+ * `export-function`, a named default), else after it. `after` prints
+ * `<name>.displayName = "<name> after";` and
  * `const element<name> = <<name> />;` after the declaration. `reassign`
  * prints `<name> = wrap(<name>);` after a hoisted declaration, and nothing
  * for other forms, whose name may be a `const`. The anonymous default has no
@@ -226,9 +227,22 @@ export type FileDirective = "none" | "first" | "afterStrict";
 /**
  * An import from "haesh-react/runtime" that the module already has.
  * `canonAlias`, `typeOnly` and `namespace` are shapes the plugin must not
- * merge its bare helpers into.
+ * merge its bare helpers into. `memoDefault`, `canonAsMemo` and `typeMemo`
+ * bind the local name `__haeshMemo`, and `memoAsCanon` the local name
+ * `__haeshCanon`, to something other than that helper.
  */
-export type RuntimeImport = "none" | "canon" | "canonMemo" | "canonAlias" | "typeOnly" | "namespace" | "default";
+export type RuntimeImport =
+	| "none"
+	| "canon"
+	| "canonMemo"
+	| "canonAlias"
+	| "typeOnly"
+	| "namespace"
+	| "default"
+	| "memoDefault"
+	| "canonAsMemo"
+	| "typeMemo"
+	| "memoAsCanon";
 
 /** A small JSX module. Every module also declares the fixed preamble and `function Show`. */
 export interface JsxModule {
@@ -376,7 +390,7 @@ const defaultComponent: fc.Arbitrary<DefaultComponent> = fc.record({
 
 export const jsxModule: fc.Arbitrary<JsxModule> = fc.record({
 	fileDirective: weighted<FileDirective>(["none", 8], ["first", 1], ["afterStrict", 1]),
-	runtimeImport: weighted<RuntimeImport>(["none", 40], ["canon", 4], ["canonMemo", 4], ["canonAlias", 1], ["typeOnly", 1], ["namespace", 1], ["default", 1]),
+	runtimeImport: weighted<RuntimeImport>(["none", 40], ["canon", 4], ["canonMemo", 4], ["canonAlias", 1], ["typeOnly", 1], ["namespace", 1], ["default", 1], ["memoDefault", 1], ["canonAsMemo", 1], ["typeMemo", 1], ["memoAsCanon", 1]),
 	components: fc.array(fc.oneof(arrowComponent, functionComponent), { minLength: 1, maxLength: 12, size: "xsmall" }),
 	defaultComponent: fc.option(defaultComponent, { nil: null }),
 });
@@ -568,8 +582,8 @@ function printFunction(name: string | null, modifier: DefaultComponent["modifier
 }
 
 function printUses(name: string, value: Uses, hoisted: boolean): { before: string; after: string } {
-	const before = value.before ? `const before${name} = [${name}];\n` : "";
-	const after = value.after ? `${name}.displayName = "${name}";\nconst element${name} = <${name} />;\n` : "";
+	const before = value.before ? `${name}.displayName = "${name} before";\nconst before${name} = [${name}];\n` : "";
+	const after = value.after ? `${name}.displayName = "${name} after";\nconst element${name} = <${name} />;\n` : "";
 	const reassign = value.reassign ? `${name} = wrap(${name});\n` : "";
 	return hoisted ? { before, after: `${reassign}${after}` } : { before: "", after: `${before}${after}` };
 }
@@ -627,6 +641,14 @@ function printRuntimeImport(value: RuntimeImport): string {
 			return `import * as R from ${source};\n`;
 		case "default":
 			return `import Runtime from ${source};\n`;
+		case "memoDefault":
+			return `import __haeshMemo from ${source};\n`;
+		case "canonAsMemo":
+			return `import { __haeshCanon as __haeshMemo } from ${source};\n`;
+		case "typeMemo":
+			return `import { type __haeshMemo } from ${source};\n`;
+		case "memoAsCanon":
+			return `import { __haeshMemo as __haeshCanon } from ${source};\n`;
 	}
 }
 
