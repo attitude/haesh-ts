@@ -34,7 +34,20 @@ passes, for a fixed plugin X that renames `p_<name>` identifiers to
 `q_<name>`. Runtime import binding: the output parses as an ES module, every
 helper it calls has exactly one value binding from the runtime module (not
 type-only, not a namespace), no local name is imported twice, and a second
-run changes nothing.
+run changes nothing, also when an existing import already binds a helper's
+name to something else: that local moves to a fresh name.
+
+A memoized component keeps its name. `function X` becomes `X = __haeshMemo(X)`,
+so the export is a memo object with no name of its own, and React DevTools
+shows the inner function's name `X`. A `displayName` set before the wrap sits
+on the inner function and one set after sits on the memo, and either one
+still wins. Name: for every exported component declared by a function
+declaration or a named `export default function`, the transformed module's
+export shows the name React DevTools reads (the memo's `displayName`, else
+the inner function's `displayName` or `name`), and that is the last
+`displayName` the module assigns, else the declared name. A component the
+plugin wraps as `const X = __haeshMemo(() => ...)` shows `Memo`, because the
+function is an anonymous argument; the name law leaves those forms out.
 
 The generator (tests/jsx-module.arbitrary.ts) builds a small module from a
 fixed grammar: components in every top-level form the plugin handles or must
@@ -42,8 +55,11 @@ skip, JSX with literal, identifier, object and array attribute values, `key`,
 `ref`, spread and valueless attributes, hook calls with dependency arrays
 that mix primitives, bigint, identifiers, literals, a `getHook()` call, holes and spread, the directive
 as file directive and as function directive, an existing runtime import
-in six shapes, module-level uses of a component name (a reference before a
-hoisted declaration, a `displayName` assignment and a JSX element after any
+in ten shapes (three of them bind the local `__haeshMemo` to a default
+import, to `__haeshCanon`, or to a type, and one binds `__haeshCanon` to
+`__haeshMemo`), module-level uses of a component
+name (a `displayName` assignment and a reference before a hoisted
+declaration, a `displayName` assignment and a JSX element after any
 declaration, a reassignment after a hoisted declaration), and each option set, omitted or not. Every module also has
 `let Empty;`, `export class Klass {}`, a `useMemo()` call without
 arguments and a `React[useMemo](...)` call; the model numbers only hook
@@ -132,7 +148,7 @@ const arbitrary: fc.Arbitrary<History> = fc.record({
 
 function resolve(history: History): Plan {
 	const module = numberModule(history.module);
-	const id = module.runtimeImport === "typeOnly" ? "module.tsx" : history.id;
+	const id = module.runtimeImport === "typeOnly" || module.runtimeImport === "typeMemo" ? "module.tsx" : history.id;
 	return { ...history, module, id, source: renderModule(module), effective: { ...DEFAULT_OPTIONS, ...history.options } };
 }
 
@@ -160,6 +176,7 @@ const innerOf = (root: Element, rest: Partial<Inner> = {}): Inner => ({ name: "i
 
 const NO_USES: Uses = { before: false, after: false, reassign: false };
 const EVERY_USE: Uses = { before: true, after: true, reassign: true };
+const BEFORE_ONLY: Uses = { before: true, after: false, reassign: false };
 
 const EVERY_FORM_COMPONENTS: Array<Component> = [
 	{
@@ -269,7 +286,9 @@ const NO_SITE = "no site";
 const EXISTING_IMPORT = "existing runtime import";
 const USE_BEFORE = "module-level use before a hoisted declaration";
 const USE_AFTER = "module-level use after a declaration";
-const STATES = [MEMO_SITE, PROP_SITE, DEP_SITE, FILE_DIRECTIVE, FUNCTION_DIRECTIVE, NO_SITE, EXISTING_IMPORT, USE_BEFORE, USE_AFTER];
+const NAME_BEFORE = "displayName set only before a hoisted declaration";
+const NAME_TAKEN = "an existing import binds the name of a helper the module uses to something else";
+const STATES = [MEMO_SITE, PROP_SITE, DEP_SITE, FILE_DIRECTIVE, FUNCTION_DIRECTIVE, NO_SITE, EXISTING_IMPORT, USE_BEFORE, USE_AFTER, NAME_BEFORE, NAME_TAKEN];
 
 function built(module: JsxModule, options: Options) {
 	return (generated: History): History => ({ module, options, id: generated.id, props: PROPS });
@@ -355,6 +374,22 @@ const constructed = [
 		build: built(HOISTED_USES, { ...ALL_OFF, memo: true }),
 	},
 	{
+		name: "displayName before hoisted declarations only, memo on",
+		enters: [MEMO_SITE, USE_BEFORE, NAME_BEFORE],
+		build: built(
+			{
+				fileDirective: "none",
+				runtimeImport: "none",
+				components: [
+					{ name: "C", form: "function", modifier: "plain", uses: BEFORE_ONLY, body: OBJECT_PROP },
+					{ name: "C", form: "export-function", modifier: "plain", uses: BEFORE_ONLY, body: OBJECT_PROP },
+				],
+				defaultComponent: { name: "CDefault", modifier: "plain", uses: BEFORE_ONLY, body: OBJECT_PROP },
+			},
+			{ ...ALL_OFF, memo: true },
+		),
+	},
+	{
 		name: "module-level uses of the named default export, memo on",
 		enters: [MEMO_SITE, USE_BEFORE, USE_AFTER],
 		build: built(DEFAULT_USES, { ...ALL_OFF, memo: true }),
@@ -395,12 +430,33 @@ const constructed = [
 		enters: [MEMO_SITE, PROP_SITE],
 		build: built(oneComponent("default", OBJECT_PROP), MEMO_AND_CANON),
 	},
+	{
+		name: "existing import __haeshMemo (default), memo and canonicalizeJsxProps",
+		enters: [MEMO_SITE, PROP_SITE, NAME_TAKEN],
+		build: built(oneComponent("memoDefault", OBJECT_PROP), MEMO_AND_CANON),
+	},
+	{
+		name: "existing import { __haeshCanon as __haeshMemo }, memo and canonicalizeJsxProps",
+		enters: [MEMO_SITE, PROP_SITE, EXISTING_IMPORT, NAME_TAKEN],
+		build: built(oneComponent("canonAsMemo", OBJECT_PROP), MEMO_AND_CANON),
+	},
+	{
+		name: "existing import { type __haeshMemo }, memo and canonicalizeJsxProps",
+		enters: [MEMO_SITE, PROP_SITE, NAME_TAKEN],
+		build: built(oneComponent("typeMemo", OBJECT_PROP), MEMO_AND_CANON),
+	},
+	{
+		name: "existing import { __haeshMemo as __haeshCanon }, memo and canonicalizeJsxProps",
+		enters: [MEMO_SITE, PROP_SITE, EXISTING_IMPORT, NAME_TAKEN],
+		build: built(oneComponent("memoAsCanon", OBJECT_PROP), MEMO_AND_CANON),
+	},
 ];
 
 const EVERY_FORM =constructed[0].name;
 const UNDER_FILE_DIRECTIVE = constructed[1].name;
 const OPTIONS_OFF = constructed[2].name;
 const EXISTING_CANON = constructed[4].name;
+const HOISTED = constructed[12].name;
 
 const histories = {
 	arbitrary,
@@ -421,8 +477,16 @@ interface Sites {
 	canonTotal: number;
 }
 
+/** The name React DevTools shows for one export. */
+interface Shown {
+	name: string;
+	shown: string | null;
+}
+
 interface Expected {
 	sites: Sites;
+	/** Exports declared by a function declaration or a named default export, sorted by export name. */
+	names: Array<Shown>;
 	/** Functions with a "use no haesh" directive in any position. */
 	optOutFunctions: number;
 	renderable: Array<string>;
@@ -438,16 +502,46 @@ const DEP_HOOKS = new Set<HookCallee>([
 	"React.useMemo",
 	"React.useCallback",
 ]);
-/** The helper imports a module already has, written as the site observation names them. */
-const EXISTING_HELPERS: Record<RuntimeImport, Array<string>> = {
+interface HelperImport {
+	imported: string;
+	local: string;
+}
+
+/** The value imports of a helper that a module already has. */
+const EXISTING_HELPERS: Record<RuntimeImport, Array<HelperImport>> = {
 	none: [],
-	canon: ["__haeshCanon"],
-	canonMemo: ["__haeshCanon", "__haeshMemo"],
-	canonAlias: ["__haeshCanon as canonAlias"],
+	canon: [{ imported: "__haeshCanon", local: "__haeshCanon" }],
+	canonMemo: [
+		{ imported: "__haeshCanon", local: "__haeshCanon" },
+		{ imported: "__haeshMemo", local: "__haeshMemo" },
+	],
+	canonAlias: [{ imported: "__haeshCanon", local: "canonAlias" }],
 	typeOnly: [],
 	namespace: [],
 	default: [],
+	memoDefault: [],
+	canonAsMemo: [{ imported: "__haeshCanon", local: "__haeshMemo" }],
+	typeMemo: [],
+	memoAsCanon: [{ imported: "__haeshMemo", local: "__haeshCanon" }],
 };
+
+/** The helper whose local name the import binds to something other than that helper. */
+const TAKEN_HELPER: Record<RuntimeImport, string | null> = {
+	none: null,
+	canon: null,
+	canonMemo: null,
+	canonAlias: null,
+	typeOnly: null,
+	namespace: null,
+	default: null,
+	memoDefault: "__haeshMemo",
+	canonAsMemo: "__haeshMemo",
+	typeMemo: "__haeshMemo",
+	memoAsCanon: "__haeshCanon",
+};
+
+/** The site observation's stand-in for a local name the plugin chose: the source does not contain it. */
+const FRESH = "<fresh>";
 
 function optsOut(directive: Directive): boolean {
 	return directive === "noHaesh" || directive === "strictThenNoHaesh";
@@ -464,6 +558,24 @@ function renderableNames(module: JsxModule): Array<string> {
 		...module.components.filter((entry) => entry.modifier === "plain").map((entry) => entry.name),
 		...(module.defaultComponent?.modifier === "plain" ? ["default"] : []),
 	];
+}
+
+/** The last `displayName` the module assigns (`after` prints after `before`), else the declared name. */
+function shownName(name: string, uses: Uses): string {
+	if (uses.after) return `${name} after`;
+	if (uses.before) return `${name} before`;
+	return name;
+}
+
+/** Show, every plain function-declaration component, and "default" for a plain named default export. */
+function namedExports(module: JsxModule): Array<Shown> {
+	const declared = module.components.filter((entry) => entry.modifier === "plain" && (entry.form === "function" || entry.form === "export-function"));
+	const fallback = module.defaultComponent;
+	return [
+		{ name: "Show", shown: "Show" },
+		...declared.map((entry) => ({ name: entry.name, shown: shownName(entry.name, entry.uses) })),
+		...(fallback !== null && fallback.name !== null && fallback.modifier === "plain" ? [{ name: "default", shown: shownName(fallback.name, fallback.uses) }] : []),
+	].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function model(plan: Plan): Expected {
@@ -533,9 +645,13 @@ function model(plan: Plan): Expected {
 	if (module.defaultComponent !== null) visitBody(module.defaultComponent.body);
 
 	const used = [...(memo.length > 0 ? ["__haeshMemo"] : []), ...(attrs.length + deps.length > 0 ? ["__haeshCanon"] : [])];
-	const imports = [...new Set([...EXISTING_HELPERS[module.runtimeImport], ...used])];
+	const existing = EXISTING_HELPERS[module.runtimeImport].map(({ imported, local }) =>
+		imported === local ? imported : `${imported} as ${used.includes(local) ? FRESH : local}`,
+	);
+	const imports = [...new Set([...existing, ...used])];
 	return {
 		sites: { memo: memo.sort(), attrs: attrs.sort(), deps: deps.sort(), imports: imports.sort(), canonTotal: attrs.length + deps.length },
+		names: namedExports(module),
 		optOutFunctions,
 		renderable: renderableNames(module),
 	};
@@ -557,6 +673,9 @@ function reached(plan: Plan, _trace: ReadonlyArray<Observation>, expected: Expec
 	const named = plan.module.defaultComponent?.name == null ? [] : [plan.module.defaultComponent];
 	const hoisted = [...plan.module.components.filter((entry) => entry.form === "function" || entry.form === "export-function"), ...named];
 	if (hoisted.some((entry) => entry.uses.before)) states.push(USE_BEFORE);
+	if (hoisted.some((entry) => entry.uses.before && !entry.uses.after)) states.push(NAME_BEFORE);
+	const taken = TAKEN_HELPER[plan.module.runtimeImport];
+	if (taken !== null && expected.sites.imports.includes(taken)) states.push(NAME_TAKEN);
 	if ([...plan.module.components, ...named].some((entry) => entry.uses.after) || hoisted.some((entry) => entry.uses.reassign)) states.push(USE_AFTER);
 	return states;
 }
@@ -647,7 +766,8 @@ function importedName(specifier: t.ImportSpecifier): string {
 	return t.isIdentifier(specifier.imported) ? specifier.imported.name : specifier.imported.value;
 }
 
-function observeSites(code: string, id: string): Sites {
+/** Aliased helper imports keep their local name when the source has it, else show FRESH. Type-only specifiers are not helper imports. */
+function observeSites(code: string, id: string, source: string): Sites {
 	const memo: Array<string> = [];
 	const attrs: Array<string> = [];
 	const deps: Array<string> = [];
@@ -670,9 +790,11 @@ function observeSites(code: string, id: string): Sites {
 		},
 		ImportDeclaration(path) {
 			for (const specifier of path.node.specifiers) {
-				if (!t.isImportSpecifier(specifier)) continue;
+				if (!t.isImportSpecifier(specifier) || specifier.importKind === "type") continue;
 				const imported = importedName(specifier);
-				if (imported.startsWith("__haesh")) imports.push(imported === specifier.local.name ? imported : `${imported} as ${specifier.local.name}`);
+				const local = specifier.local.name;
+				const shown = new RegExp(`\\b${local}\\b`).test(source) ? local : FRESH;
+				if (imported.startsWith("__haesh")) imports.push(imported === local ? imported : `${imported} as ${shown}`);
 			}
 		},
 	});
@@ -758,13 +880,35 @@ function load(name: string): unknown {
 	throw new Error(`unexpected import ${name}`);
 }
 
+/** The module's exports, compiled by esbuild with the automatic JSX runtime. */
+function evaluate(code: string, id: string): Record<string, unknown> {
+	const compiled = esbuildTransform(code, { loader: id.endsWith(".tsx") ? "tsx" : "jsx", jsx: "automatic", format: "cjs" }).code;
+	const module = { exports: {} as Record<string, unknown> };
+	new Function("require", "module", "exports", compiled)(load, module, module.exports);
+	return module.exports;
+}
+
+const REACT_MEMO = Symbol.for("react.memo");
+
+/** React's getComponentNameFromType for functions and memo objects, which React DevTools shows. */
+function reactName(type: unknown): string | null {
+	if (typeof type === "function") return (type as { displayName?: string }).displayName || type.name || null;
+	if (typeof type !== "object" || type === null || (type as { $$typeof?: symbol }).$$typeof !== REACT_MEMO) return null;
+	const memo = type as { displayName?: string; type: unknown };
+	return memo.displayName || reactName(memo.type) || "Memo";
+}
+
+/** The shown name of every export, sorted by export name. */
+function observeNames(code: string, id: string): Array<Shown> {
+	return Object.entries(evaluate(code, id))
+		.map(([name, value]) => ({ name, shown: reactName(value) }))
+		.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 function renderAll(code: string, id: string, names: ReadonlyArray<string>, props: History["props"]): Array<Rendered> {
 	let exported: Record<string, unknown>;
 	try {
-		const compiled = esbuildTransform(code, { loader: id.endsWith(".tsx") ? "tsx" : "jsx", jsx: "automatic", format: "cjs" }).code;
-		const module = { exports: {} as Record<string, unknown> };
-		new Function("require", "module", "exports", compiled)(load, module, module.exports);
-		exported = module.exports;
+		exported = evaluate(code, id);
 	} catch (error) {
 		return names.map((name) => ({ name, error: `evaluate: ${messageOf(error)}` }));
 	}
@@ -798,9 +942,10 @@ function driver(plan: Plan, observe: (checkpoint: string, value: unknown) => voi
 	}
 	const baseline = runBabel(plan.source, plan.id, []);
 	observe("transform", { code: first.code, modified: first.modified, baseline: baseline.code });
-	observe("sites", attempt(() => observeSites(first.code, plan.id)));
+	observe("sites", attempt(() => observeSites(first.code, plan.id, plan.source)));
 	observe("opt-out", attempt(() => ({ output: observeOptOut(first.code, plan.id), baseline: observeOptOut(baseline.code, plan.id) })));
 	observe("imports", attempt(() => observeImports(first.code, plan.id)));
+	observe("names", attempt(() => observeNames(first.code, plan.id)));
 	observe(
 		"idempotence",
 		attempt(() => ({ second: runBabel(first.code, plan.id, [haesh]).code, again: runBabel(first.code, plan.id, []).code })),
@@ -809,7 +954,7 @@ function driver(plan: Plan, observe: (checkpoint: string, value: unknown) => voi
 		"vite",
 		attempt(() => {
 			const result = viteTransform(plan.source, plan.id, { ...plan.options, memo: plan.effective.memo, canonicalizeJsxProps: plan.effective.canonicalizeJsxProps });
-			return result === null ? null : observeSites(result.code, plan.id);
+			return result === null ? null : observeSites(result.code, plan.id, plan.source);
 		}),
 	);
 	const names = renderableNames(plan.module);
@@ -877,6 +1022,7 @@ const L_SITES = "wrap sites";
 const L_RENDER = "same render";
 const L_COMPOSITION = "composition";
 const L_IMPORTS = "runtime import binding";
+const L_NAMES = "name";
 
 function idempotenceVerdict(value: IdempotenceObservation, law: string): Verdict {
 	return differs("idempotence", law, value.second, value.again, "the plugin changed its own output") ?? pass;
@@ -975,6 +1121,13 @@ function checkImports(_plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
 	const idempotence = read<IdempotenceObservation>(trace, "idempotence", L_IMPORTS);
 	if (isVerdict(idempotence)) return idempotence;
 	return idempotenceVerdict(idempotence, L_IMPORTS);
+}
+
+function checkNames(_plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const value = read<Array<Shown>>(trace, "names", L_NAMES);
+	if (isVerdict(value)) return value;
+	const owed = new Set(expected.names.map((entry) => entry.name));
+	return differs("names", L_NAMES, value.filter((entry) => owed.has(entry.name)), expected.names, "an export shows another name in React DevTools") ?? pass;
 }
 
 function replace(trace: ReadonlyArray<Observation>, checkpoint: string, change: (value: unknown) => unknown): ReadonlyArray<Observation> {
@@ -1192,6 +1345,29 @@ oracleProperty({
 					const entry = value as ImportObservation;
 					return { ...entry, bindings: [...entry.bindings, ...entry.bindings.filter((binding) => binding.local.startsWith("__haesh"))] };
 				}),
+		},
+	],
+});
+
+oracleProperty({
+	...shared,
+	owns: ["babel-plugin/src/index.ts#babelPluginHaesh"],
+	id: "haesh-transform-name",
+	law: {
+		statement:
+			"For every generated module and option combination, every exported component declared by a function declaration or a named export default function shows, after the transform, the name React DevTools reads (the memo's displayName, else the inner function's displayName or name): the last displayName the module assigns, before or after the declaration, else the declared name.",
+		authority: 'Decision by Martin Adamko (GitHub attitude), 2026-12-13: a memoized component keeps its name ("It might be important, keep unless impossible.").',
+		limits:
+			"Components declared as const, let or export const with an arrow or function expression are not checked: the plugin wraps the function as an anonymous argument, so they show Memo. Anonymous default exports have no name. Names are read as React's getComponentNameFromType reads them, not through DevTools itself. Grammar limits as in the header.",
+	},
+	check: checkNames,
+	calibrations: [
+		{
+			name: "a memoized function component shows Memo",
+			law: L_NAMES,
+			history: { constructed: HOISTED },
+			corrupt: (trace) =>
+				replace(trace, "names", (value) => (value as Array<Shown>).map((entry) => ({ ...entry, shown: "Memo" }))),
 		},
 	],
 });
