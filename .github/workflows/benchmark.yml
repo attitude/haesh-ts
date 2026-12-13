@@ -3,6 +3,12 @@ name: Benchmark
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "src/**"
+      - "benchmark*.ts"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/benchmark.yml"
 
 concurrency:
   group: benchmark-${{ github.workflow }}-${{ github.ref }}
