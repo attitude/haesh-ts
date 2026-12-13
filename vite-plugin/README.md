@@ -87,7 +87,7 @@ The two approaches compose: canonicalized literals make the memo comparator's jo
 
 ## Limitations
 
-- Function declarations become `const` bindings — a component referenced *above* its definition in module scope (rare) would break; hoisting is lost.
+- A function declaration stays hoisted and is memoized by `App = __haeshMemo(App)` right after it, so module code that runs before the declaration gets the component without memo.
 - Components created by HOCs or non-standard shapes are not wrapped; neither is `export default () => <div/>` (anonymous arrow default export — give it a name).
 - `React.memo` with a custom comparator means React consults `__haeshPropsEqual` on every parent re-render; for components whose props genuinely change every render this is overhead without benefit (measure — the comparator costs roughly a deep-equal on changed keys, ~µs scale).
 - One shared haesh instance for the whole app: canonical values live as long as anything references them (WeakRef-backed, GC-reclaimed).
