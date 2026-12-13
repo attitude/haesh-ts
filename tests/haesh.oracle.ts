@@ -169,9 +169,9 @@ production keeps its last result alive until the next æ call. The reach
 counts show how often collection happened. The reach of the held long string
 re-hashed after gc records that a gc step ran, not that the WeakRef string
 hash cache was cleared. Which characters the long-string cache samples is not
-a law, by Martin Adamko's decision of 2026-12-13: the samples change how much
-work a lookup does, never which reference it returns, so the sampling mutants
-stay open.
+yet covered: two long strings of one length that differ in a sampled
+character share a cache slot in about 1 pair in 64 without any defect, so a
+bound on their alternating hash steps would have to restate the slot function.
 */
 import fc from "fast-check";
 import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
