@@ -20,7 +20,9 @@ for (const length of [4, 32, 256]) {
 		const expected = inputs.map((value) => hash(value));
 		const times: number[] = [];
 		for (let i = 0; i < warmup + samples; i++) {
-			const fresh = inputs.map((value) => (Array.isArray(value) ? value.slice() : { ...value }));
+			const fresh = inputs.map((value) =>
+				Array.isArray(value) ? (shape === "objects" ? value.map((element) => ({ ...element })) : value.slice()) : { ...value }
+			);
 			let matches = 0;
 			const start = performance.now();
 			for (let j = 0; j < count; j++) matches += Number(hash(fresh[j]) === expected[j]);

@@ -249,6 +249,8 @@ const leaf = fc.constantFrom<Leaf>(
 	"x",
 	"y",
 	"",
+	"z".repeat(4096),
+	`${"z".repeat(100)}w${"z".repeat(3995)}`,
 	0,
 	1,
 	0.5,

@@ -351,8 +351,30 @@ function modularInverse(odd: number): number {
 }
 
 function unscramble(target: number): number {
-	const word = Math.imul(target, modularInverse(0x1b873593));
-	return Math.imul((word >>> 15) | (word << 17), modularInverse(0xcc9e2d51));
+	return Math.imul((target >>> 15) | (target << 17), modularInverse(0xcc9e2d51));
+}
+
+function pinnedHaesh(random: number) {
+	const original = Math.random;
+	Math.random = () => random;
+	let state: State | undefined;
+	try {
+		const [æ] = createHaesh({ ref: (s) => (state = s) });
+		return { æ, state: state! };
+	} finally {
+		Math.random = original;
+	}
+}
+
+function expectCollidesOnlyUnderPinnedSeed(inputs: object[]) {
+	const pinned = pinnedHaesh(0.25);
+	const kept = inputs.map((input) => pinned.æ(input as ObjectValue));
+	expect(new Set(kept).size).toBe(inputs.length);
+	expect(longestChain(pinned.state)).toBeGreaterThanOrEqual(inputs.length / 2);
+	const other = pinnedHaesh(0.1);
+	const otherKept = inputs.map((input) => other.æ(input as ObjectValue));
+	expect(new Set(otherKept).size).toBe(inputs.length);
+	expect(longestChain(other.state)).toBeLessThanOrEqual(8);
 }
 
 function family<T>(bits: number, first: T, second: T): T[][] {
@@ -374,7 +396,6 @@ test("crafted strings and numbers do not collide across seeds", () => {
 		family(10, "abcd", "a\u8062c\u8065").map((parts) => ({ text: parts.join("") })),
 		family(7, "abcd", "a\u8062c\u8065").map((parts) => ({ text: parts.join("") })),
 		family(10, lanes, "a\u8062cdefghi\u806bklmnop").map((parts) => ({ text: parts.join("") })),
-		family(10, [unscramble(7), unscramble(11)], [unscramble(7 ^ (1 << 18)), unscramble(11 ^ 0x80000000)]).map((parts) => parts.flat()),
 		Array.from({ length: 1024 }, (_, k) => ({ n: floatWithFold(k) })),
 	];
 	for (let round = 0; round < 8; round++) {
@@ -388,27 +409,32 @@ test("crafted strings and numbers do not collide across seeds", () => {
 	}
 });
 
-test("a number crafted against a node id does not collide in records", () => {
-	const random = Math.random;
-	Math.random = () => 0.25;
-	let state: State | undefined;
-	let æ: ReturnType<typeof createHaesh>[0];
-	try {
-		[æ] = createHaesh({ ref: (s) => (state = s) });
-	} finally {
-		Math.random = random;
-	}
-	const node = æ({ id: 1 });
-	const id = state!.node_entry_Map.get(node)!.id;
-	const scrambled = Math.imul(id, 0xcc9e2d51);
-	const nodeWord = Math.imul((scrambled << 15) | (scrambled >>> 17), 0x1b873593);
-	const number = Math.imul(unscramble(nodeWord ^ (1 << 18)), modularInverse(0x9e3779b1)) ^ 0x40000000;
-	const inputs = family(10, node as unknown, number).map((parts) =>
-		Object.fromEntries(parts.map((part, key) => [`k${key}`, part]))
+test("arrays crafted against a pinned seed collide under it and not under another seed", () => {
+	const numberFor = (word: number) => Math.imul(unscramble(word), modularInverse(0x9e3779b1)) ^ 0x40000000;
+	expectCollidesOnlyUnderPinnedSeed(
+		family(10, [numberFor(7), numberFor(11)], [numberFor(7 ^ 0x80008000), numberFor(11 ^ 0x80000000)]).map((parts) =>
+			parts.flat()
+		)
 	);
+});
+
+test("numbers crafted against two node ids collide in arrays under the pinned seed and not under another seed", () => {
+	const { æ, state } = pinnedHaesh(0.25);
+	const nodes = [æ({ id: 1 }), æ({ id: 2 })];
+	const words = nodes.map((node) => {
+		const scrambled = Math.imul(state.node_entry_Map.get(node)!.id, 0xcc9e2d51);
+		return (scrambled << 15) | (scrambled >>> 17);
+	});
+	const numberFor = (word: number) => Math.imul(unscramble(word), modularInverse(0x9e3779b1)) ^ 0x40000000;
+	const numbers = [numberFor(words[0] ^ 0x80008000), numberFor(words[1] ^ 0x80000000)];
+	const inputs = family(10, nodes as unknown[], numbers).map((parts) => parts.flat() as object);
 	const kept = inputs.map((input) => æ(input as ObjectValue));
 	expect(new Set(kept).size).toBe(inputs.length);
-	expect(longestChain(state!)).toBeLessThanOrEqual(8);
+	expect(longestChain(state)).toBeGreaterThanOrEqual(inputs.length / 2);
+	const other = pinnedHaesh(0.1);
+	const otherKept = inputs.map((input) => other.æ(input as ObjectValue));
+	expect(new Set(otherKept).size).toBe(inputs.length);
+	expect(longestChain(other.state)).toBeLessThanOrEqual(8);
 });
 
 test("long strings with the same prefix, middle and suffix keep distinct hashes", () => {
@@ -419,6 +445,17 @@ test("long strings with the same prefix, middle and suffix keep distinct hashes"
 	expect(new Set(nodes).size).toBe(inputs.length);
 	expect(longestChain(state!)).toBeLessThanOrEqual(8);
 	for (const [i, text] of inputs.entries()) expect(æ({ text })).toBe(nodes[i]);
+});
+
+test("an equal long string built twice returns the node of the first, also after another string took its cache slot", () => {
+	const [æ] = createHaesh();
+	const build = (change?: number) =>
+		Array.from({ length: 4096 }, (_, i) => (i === change ? "b" : "a")).join("");
+	const first = æ({ text: build() });
+	expect(æ({ text: build() })).toBe(first);
+	const sameSamples = æ({ text: build(100) });
+	expect(sameSamples).not.toBe(first);
+	expect(æ({ text: build() })).toBe(first);
 });
 
 test("a large set of distinct timestamps keeps the hash chains short", () => {
