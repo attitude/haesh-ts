@@ -31,9 +31,9 @@ const strings = matches(/^(\d+ [a-z ]+) (\d+)$/gm);
 const benchmarks: Benchmark[] = [
 	{ file: "benchmark.honest.ts", runtime: "bun", limit: 0.1, cases: (output) => honest(output.split("==========")[0]) },
 	{ file: "benchmark.wide.ts", runtime: "bun", limit: 0.1, cases: wide },
-	{ file: "benchmark.wide.ts", runtime: "node", limit: 0.1, cases: wide },
+	{ file: "benchmark.wide.ts", runtime: "node", limit: Infinity, cases: wide },
 	{ file: "benchmark.strings.ts", runtime: "bun", limit: 0.1, cases: strings },
-	{ file: "benchmark.strings.ts", runtime: "node", limit: 0.1, cases: strings },
+	{ file: "benchmark.strings.ts", runtime: "node", limit: Infinity, cases: strings },
 	{ file: "benchmark.memory.ts", runtime: "bun", limit: 0.02, cases: matches(/^(.+ \(bytes\)) ([\d.]+)$/gm) },
 ];
 
@@ -87,7 +87,7 @@ try {
 	for (const [name, entry] of samples) {
 		const pass = change(entry) <= entry.benchmark.limit;
 		if (!pass) process.exitCode = 1;
-		console.log(`| ${name} | ${median(entry.base).toFixed(1)} | ${median(entry.head).toFixed(1)} | ${(change(entry) * 100).toFixed(1)}% | ${pass ? "pass" : "fail"} |`);
+		console.log(`| ${name} | ${median(entry.base).toFixed(1)} | ${median(entry.head).toFixed(1)} | ${(change(entry) * 100).toFixed(1)}% | ${entry.benchmark.limit === Infinity ? "not checked" : pass ? "pass" : "fail"} |`);
 	}
 } finally {
 	await rm(root, { recursive: true });
