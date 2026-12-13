@@ -68,6 +68,6 @@ optimization project.
   Fix every report. Do not disable a rule.
 - Typecheck each oracle file after you edit it (Vitest strips types without
   checking them).
-- Oracle files: `tests/*.oracle.ts`. Gap check: `bun run test:gaps`.
+- Oracle files: `tests/*.oracle.ts`. Gap check: `bun run test:gaps:diff` for the lines changed against `origin/main`, `bun run test:gaps` for all mutants.
 
 <!-- END @tanstack/oracles -->
