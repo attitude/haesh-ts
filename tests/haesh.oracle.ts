@@ -17,6 +17,7 @@ const old = æ({ a: 1 }); destroy()
 æ({ a: 1 }) !== old; æ(old) !== old // → true: no reference from before destroy() comes back
 æ([v]) for 64 held different numbers v // → no node_table chain longer than 2
 æ(c) // → no FinalizationRegistry register call when the call adds no node
+æ({ a: s }) twice for a string s of 4,096 characters // → the second call reads at most 24 of them
 ```
 
 Why can a held value lose its identity after a cleanup?
@@ -117,6 +118,12 @@ model owes none for æ(c) right after c is returned, for æ(d[k]) right after
 by its whole value: the same-reference law has a history that hashes a
 4,096-character string, holds a record of a second one that differs from it
 in one character, collects garbage, and hashes that record again.
+Long-string reuse, approved under the same standing authority: a string of
+at least 4,096 characters hashed again, with no gc, collect or destroy() step
+and no other long string between, costs at most 24 character reads
+(README.md:148). destroy() frees the string hash cache (src/index.ts:709) by
+the decision that destroy() frees memory, so a step after it may read all of
+s. The driver counts String.prototype.charCodeAt calls on s.
 
 The model keys each datum by a tagged structural string, so undefined and a
 missing key differ, and 1, "1", 1n and true differ; an omitted sortArrays is
@@ -3749,6 +3756,203 @@ oracleProperty({
 			corrupt: (trace) =>
 				trace.map((observation) =>
 					observation.checkpoint === "table" ? { checkpoint: "table", value: { longestChain: SPREAD } } : observation,
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- long-string reuse
+
+interface ReuseHashStep {
+	kind: "hash";
+	/** An index into the history's strings, taken modulo their count. */
+	string: number;
+	wrap: "record" | "tuple";
+}
+
+interface ReuseShortStep {
+	kind: "short";
+	text: string;
+}
+
+interface ReuseDestroyStep {
+	kind: "destroy";
+}
+
+type ReuseStep = ReuseHashStep | ReuseShortStep | ReuseDestroyStep;
+
+interface ReuseHistory {
+	strings: string[];
+	steps: ReuseStep[];
+}
+
+interface ReuseObservation {
+	step: number;
+	reads: number;
+}
+
+const REUSE_READS = 24;
+const REUSE_REPEAT = "long string hashed again";
+const REUSE_AFTER_DESTROY = "long string hashed again after destroy()";
+const REUSE_OTHER_BETWEEN = "another long string hashed between";
+
+const reuseArbitrary: fc.Arbitrary<ReuseHistory> = fc.record({
+	strings: fc.uniqueArray(fc.oneof(longString, fc.constant(LONG), fc.constant(LONG_PEER)), { minLength: 1, maxLength: 3 }),
+	steps: fc.array(
+		fc.oneof(
+			{
+				arbitrary: fc.record({
+					kind: fc.constant("hash" as const),
+					string: fc.nat(2),
+					wrap: fc.constantFrom("record" as const, "tuple" as const),
+				}),
+				weight: 4,
+			},
+			{ arbitrary: fc.record({ kind: fc.constant("short" as const), text: fc.string({ maxLength: 16 }) }), weight: 1 },
+			{ arbitrary: fc.record({ kind: fc.constant("destroy" as const) }), weight: 1 },
+		),
+		{ minLength: 2, maxLength: 8 },
+	),
+});
+
+function reuseStringOf(history: ReuseHistory, step: ReuseHashStep): string {
+	return history.strings[step.string % history.strings.length];
+}
+
+function boundedSteps(history: ReuseHistory): number[] {
+	const bounded: number[] = [];
+	let previous: string | undefined;
+	history.steps.forEach((step, index) => {
+		if (step.kind === "destroy") previous = undefined;
+		if (step.kind !== "hash") return;
+		const value = reuseStringOf(history, step);
+		if (value === previous) bounded.push(index);
+		previous = value;
+	});
+	return bounded;
+}
+
+function reuseReached(history: ReuseHistory): string[] {
+	const reached = new Set<string>();
+	let previous: string | undefined;
+	let destroyed = false;
+	for (const step of history.steps) {
+		if (step.kind === "destroy") destroyed = true;
+		if (step.kind !== "hash") continue;
+		const value = reuseStringOf(history, step);
+		if (value === previous) reached.add(destroyed ? REUSE_AFTER_DESTROY : REUSE_REPEAT);
+		else if (previous !== undefined) reached.add(REUSE_OTHER_BETWEEN);
+		previous = value;
+		destroyed = false;
+	}
+	return [...reached];
+}
+
+function reuseDriver(history: ReuseHistory, observe: (checkpoint: string, value: unknown) => void): void {
+	const charCodeAt = String.prototype.charCodeAt;
+	let counted: string | undefined;
+	let reads = 0;
+	try {
+		String.prototype.charCodeAt = function (this: string, index: number): number {
+			if (this === counted) reads += 1;
+			return charCodeAt.call(this, index);
+		};
+		const [æ, destroy] = createHaesh();
+		history.steps.forEach((step, index) => {
+			if (step.kind === "destroy") return destroy();
+			if (step.kind === "short") return void æ({ a: step.text });
+			counted = reuseStringOf(history, step);
+			reads = 0;
+			æ(step.wrap === "tuple" ? [counted] : { a: counted });
+			observe("reads", { step: index, reads } satisfies ReuseObservation);
+		});
+	} catch (error) {
+		observe("error", messageOf(error));
+	} finally {
+		String.prototype.charCodeAt = charCodeAt;
+	}
+}
+
+const L15 = "repeated long string reuses its hash";
+
+function checkReuse(history: ReuseHistory, trace: ReadonlyArray<Observation>, expected: number[]): Verdict {
+	for (const step of expected) {
+		const observed = trace.find(
+			(observation) => observation.checkpoint === "reads" && (observation.value as ReuseObservation).step === step,
+		)?.value as ReuseObservation | undefined;
+		if (observed === undefined || observed.reads > REUSE_READS) {
+			return violation("reads", `step ${step} hashes a string of ${reuseStringOf(history, history.steps[step] as ReuseHashStep).length} characters again and reads more than ${REUSE_READS} of them`, L15, {
+				actual: observed ?? trace.find((observation) => observation.checkpoint === "error")?.value,
+				expected: { step, reads: REUSE_READS },
+			});
+		}
+	}
+	return pass;
+}
+
+const REUSE_EXACT = "a string of exactly 4,096 characters hashed twice";
+
+oracleProperty({
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-long-string-reuse",
+	law: {
+		statement: `For every string s of at least 4,096 characters hashed in two hash steps, with no gc, collect or destroy() step and no other long string between them, the second step reads at most ${REUSE_READS} characters of s.`,
+		authority:
+			"README.md:148 (each instance can reuse up to 64 hashes of strings of at least 4,096 UTF-16 code units; the cache samples 24 characters and the length). Approved under the standing authority of Martin Adamko (GitHub attitude) to improve the oracles, 2026-12-13. destroy() frees the string hash cache (src/index.ts:709) by the decision of 2026-12-09 that destroy() frees memory.",
+		limits: `A read is a String.prototype.charCodeAt call on s, counted while the driver patches it. Each hash step holds s once, in a record { a } or a tuple [v], and drops its result. gc and collect steps are not generated: the histories run in one synchronous turn, where a WeakRef cannot clear.`,
+	},
+	histories: {
+		arbitrary: reuseArbitrary,
+		states: [REUSE_REPEAT, REUSE_AFTER_DESTROY, REUSE_OTHER_BETWEEN],
+		runs: ORACLE_RUNS,
+		fixedSeeds: [20261209],
+		bases: 1,
+		constructed: [
+			{
+				name: REUSE_EXACT,
+				enters: [REUSE_REPEAT],
+				build: (): ReuseHistory => ({
+					strings: [LONG],
+					steps: [
+						{ kind: "hash", string: 0, wrap: "record" },
+						{ kind: "hash", string: 0, wrap: "tuple" },
+					],
+				}),
+			},
+			{
+				name: "a long string hashed again after destroy()",
+				enters: [REUSE_AFTER_DESTROY],
+				build: (): ReuseHistory => ({
+					strings: [LONG],
+					steps: [{ kind: "hash", string: 0, wrap: "record" }, { kind: "destroy" }, { kind: "hash", string: 0, wrap: "record" }],
+				}),
+			},
+			{
+				name: "two long strings of one tag hashed in turn",
+				enters: [REUSE_OTHER_BETWEEN, REUSE_REPEAT],
+				build: (): ReuseHistory => ({
+					strings: [LONG, LONG_PEER],
+					steps: [
+						{ kind: "hash", string: 0, wrap: "record" },
+						{ kind: "hash", string: 1, wrap: "record" },
+						{ kind: "hash", string: 1, wrap: "tuple" },
+					],
+				}),
+			},
+		],
+	},
+	model: boundedSteps,
+	reached: reuseReached,
+	driver: reuseDriver,
+	check: checkReuse,
+	calibrations: [
+		{
+			name: "the second step reads the whole string",
+			law: L15,
+			history: { constructed: REUSE_EXACT },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "reads" ? { checkpoint: "reads", value: { ...(observation.value as ReuseObservation), reads: 4096 } } : observation,
 				),
 		},
 	],
