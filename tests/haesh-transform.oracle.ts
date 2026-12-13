@@ -41,13 +41,14 @@ A memoized component keeps its name. `function X` becomes `X = __haeshMemo(X)`,
 so the export is a memo object with no name of its own, and React DevTools
 shows the inner function's name `X`. A `displayName` set before the wrap sits
 on the inner function and one set after sits on the memo, and either one
-still wins. Name: for every exported component declared by a function
-declaration or a named `export default function`, the transformed module's
-export shows the name React DevTools reads (the memo's `displayName`, else
-the inner function's `displayName` or `name`), and that is the last
-`displayName` the module assigns, else the declared name. A component the
-plugin wraps as `const X = __haeshMemo(() => ...)` shows `Memo`, because the
-function is an anonymous argument; the name law leaves those forms out.
+still wins. `const X = () => ...` becomes `const X = __haeshMemo(() => ...)`:
+the arrow is now an anonymous argument, so without more the export shows
+`Memo`. Name: for every exported component declared by a function
+declaration, a named `export default function`, or a `const`, `let` or
+`export const` whose initializer is an arrow or function expression, the
+transformed module's export shows the name React DevTools reads (the memo's
+`displayName`, else the inner function's `displayName` or `name`), and that
+is the last `displayName` the module assigns, else the declared name.
 
 The generator (tests/jsx-module.arbitrary.ts) builds a small module from a
 fixed grammar: components in every top-level form the plugin handles or must
@@ -288,14 +289,16 @@ const USE_BEFORE = "module-level use before a hoisted declaration";
 const USE_AFTER = "module-level use after a declaration";
 const NAME_BEFORE = "displayName set only before a hoisted declaration";
 const NAME_TAKEN = "an existing import binds the name of a helper the module uses to something else";
-const STATES = [MEMO_SITE, PROP_SITE, DEP_SITE, FILE_DIRECTIVE, FUNCTION_DIRECTIVE, NO_SITE, EXISTING_IMPORT, USE_BEFORE, USE_AFTER, NAME_BEFORE, NAME_TAKEN];
+const CONST_NAMED = "a wrapped const or let component with no displayName";
+const CONST_RENAMED = "a wrapped const or let component with a displayName";
+const STATES = [MEMO_SITE, PROP_SITE, DEP_SITE, FILE_DIRECTIVE, FUNCTION_DIRECTIVE, NO_SITE, EXISTING_IMPORT, USE_BEFORE, USE_AFTER, NAME_BEFORE, NAME_TAKEN, CONST_NAMED, CONST_RENAMED];
 
 function built(module: JsxModule, options: Options) {
 	return (generated: History): History => ({ module, options, id: generated.id, props: PROPS });
 }
 
 const constructed = [
-	{ name: "every form, all options on", enters: [MEMO_SITE, PROP_SITE, DEP_SITE, FUNCTION_DIRECTIVE], build: built(EVERY_FORM_MODULE, ALL_ON) },
+	{ name: "every form, all options on", enters: [MEMO_SITE, PROP_SITE, DEP_SITE, FUNCTION_DIRECTIVE, CONST_NAMED], build: built(EVERY_FORM_MODULE, ALL_ON) },
 	{
 		name: "every form under the file directive, all options on",
 		enters: [FILE_DIRECTIVE, FUNCTION_DIRECTIVE, NO_SITE],
@@ -370,7 +373,7 @@ const constructed = [
 	},
 	{
 		name: "module-level uses of function, exported and const components, memo on",
-		enters: [MEMO_SITE, USE_BEFORE, USE_AFTER],
+		enters: [MEMO_SITE, USE_BEFORE, USE_AFTER, CONST_RENAMED],
 		build: built(HOISTED_USES, { ...ALL_OFF, memo: true }),
 	},
 	{
@@ -450,6 +453,22 @@ const constructed = [
 		enters: [MEMO_SITE, PROP_SITE, EXISTING_IMPORT, NAME_TAKEN],
 		build: built(oneComponent("memoAsCanon", OBJECT_PROP), MEMO_AND_CANON),
 	},
+	{
+		name: "let arrow and const function expression components, memo on",
+		enters: [MEMO_SITE, CONST_NAMED, CONST_RENAMED],
+		build: built(
+			{
+				fileDirective: "none",
+				runtimeImport: "none",
+				components: [
+					{ name: "C", form: "let-arrow", modifier: "plain", uses: NO_USES, body: OBJECT_PROP },
+					{ name: "C", form: "const-function", modifier: "plain", uses: BEFORE_ONLY, body: OBJECT_PROP },
+				],
+				defaultComponent: null,
+			},
+			{ ...ALL_OFF, memo: true },
+		),
+	},
 ];
 
 const EVERY_FORM =constructed[0].name;
@@ -457,6 +476,7 @@ const UNDER_FILE_DIRECTIVE = constructed[1].name;
 const OPTIONS_OFF = constructed[2].name;
 const EXISTING_CANON = constructed[4].name;
 const HOISTED = constructed[12].name;
+const LET_AND_FUNCTION = constructed[22].name;
 
 const histories = {
 	arbitrary,
@@ -485,14 +505,15 @@ interface Shown {
 
 interface Expected {
 	sites: Sites;
-	/** Exports declared by a function declaration or a named default export, sorted by export name. */
+	/** Exports declared by a function declaration, a named default export, or a const or let with a function initializer, sorted by export name. */
 	names: Array<Shown>;
 	/** Functions with a "use no haesh" directive in any position. */
 	optOutFunctions: number;
 	renderable: Array<string>;
 }
 
-const WRAPPED_FORMS = new Set(["function", "const-arrow", "let-arrow", "const-pair", "const-function", "export-function", "export-const"]);
+const BOUND_FORMS = new Set(["const-arrow", "let-arrow", "const-pair", "const-function", "export-const"]);
+const WRAPPED_FORMS = new Set(["function", "export-function", ...BOUND_FORMS]);
 const DEP_HOOKS = new Set<HookCallee>([
 	"useEffect",
 	"useLayoutEffect",
@@ -567,9 +588,9 @@ function shownName(name: string, uses: Uses): string {
 	return name;
 }
 
-/** Show, every plain function-declaration component, and "default" for a plain named default export. */
+/** Show, every plain component of a form the plugin wraps, and "default" for a plain named default export. */
 function namedExports(module: JsxModule): Array<Shown> {
-	const declared = module.components.filter((entry) => entry.modifier === "plain" && (entry.form === "function" || entry.form === "export-function"));
+	const declared = module.components.filter((entry) => entry.modifier === "plain" && WRAPPED_FORMS.has(entry.form));
 	const fallback = module.defaultComponent;
 	return [
 		{ name: "Show", shown: "Show" },
@@ -677,6 +698,9 @@ function reached(plan: Plan, _trace: ReadonlyArray<Observation>, expected: Expec
 	const taken = TAKEN_HELPER[plan.module.runtimeImport];
 	if (taken !== null && expected.sites.imports.includes(taken)) states.push(NAME_TAKEN);
 	if ([...plan.module.components, ...named].some((entry) => entry.uses.after) || hoisted.some((entry) => entry.uses.reassign)) states.push(USE_AFTER);
+	const bound = plan.module.components.filter((entry) => BOUND_FORMS.has(entry.form) && expected.sites.memo.includes(entry.name));
+	if (bound.some((entry) => !entry.uses.before && !entry.uses.after)) states.push(CONST_NAMED);
+	if (bound.some((entry) => entry.uses.before || entry.uses.after)) states.push(CONST_RENAMED);
 	return states;
 }
 
@@ -1355,10 +1379,10 @@ oracleProperty({
 	id: "haesh-transform-name",
 	law: {
 		statement:
-			"For every generated module and option combination, every exported component declared by a function declaration or a named export default function shows, after the transform, the name React DevTools reads (the memo's displayName, else the inner function's displayName or name): the last displayName the module assigns, before or after the declaration, else the declared name.",
-		authority: 'Decision by Martin Adamko (GitHub attitude), 2026-12-13: a memoized component keeps its name ("It might be important, keep unless impossible.").',
+			"For every generated module and option combination, every exported component declared by a function declaration, a named export default function, or a const, let or export const with an arrow or function expression initializer shows, after the transform, the name React DevTools reads (the memo's displayName, else the inner function's displayName or name): the last displayName the module assigns, before or after the declaration, else the declared name.",
+		authority: 'Decision by Martin Adamko (GitHub attitude), 2026-12-13: a memoized component keeps its name ("It might be important, keep unless impossible."); for const and let forms the plugin sets displayName after the wrapped declaration ("Set displayName").',
 		limits:
-			"Components declared as const, let or export const with an arrow or function expression are not checked: the plugin wraps the function as an anonymous argument, so they show Memo. Anonymous default exports have no name. Names are read as React's getComponentNameFromType reads them, not through DevTools itself. Grammar limits as in the header.",
+			"Components passed to a call (memo(...), wrap(...)) are not checked: their function is an anonymous argument before the transform too. Anonymous default exports have no name. Names are read as React's getComponentNameFromType reads them, not through DevTools itself. Grammar limits as in the header.",
 	},
 	check: checkNames,
 	calibrations: [
@@ -1368,6 +1392,13 @@ oracleProperty({
 			history: { constructed: HOISTED },
 			corrupt: (trace) =>
 				replace(trace, "names", (value) => (value as Array<Shown>).map((entry) => ({ ...entry, shown: "Memo" }))),
+		},
+		{
+			name: "a memoized let or const component shows Memo",
+			law: L_NAMES,
+			history: { constructed: LET_AND_FUNCTION },
+			corrupt: (trace) =>
+				replace(trace, "names", (value) => (value as Array<Shown>).map((entry) => (entry.name === "Show" ? entry : { ...entry, shown: "Memo" }))),
 		},
 	],
 });
