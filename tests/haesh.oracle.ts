@@ -72,15 +72,16 @@ only in which function instance they hold get different references
 (README.md:11); its histories hash closures of one factory, so they
 share one source text. Input validation: a top-level null or undefined comes
 back as is, and any other top-level input that is not a record or a tuple
-throws a TypeError (README.md:74); a null-prototype object is a record. ref
-state: once the caller has dropped every result and input and they are
+throws a TypeError (README.md:74), also when a leaf hook keys every object
+(README.md:50); a null-prototype object is a record. ref state: once the caller has dropped every result and input and they are
 collected, the state that `ref` exposes holds no entries (README.md:12,
 43-44, 78); the driver drains each history and counts them. sortArrays
 order: under sortArrays two tuples with the same members are one instance,
 in the order first seen, nested occurrences included; without it a
 reordered tuple is a different instance (README.md:40); its histories hold
-every result, so first seen is never forgotten. ref state also holds for the
-leaf hook histories below, whose by-value hook keys must leave leaf_key_Map.
+every result, so first seen is never forgotten, and mix every primitive kind
+with nested tuples. ref state also holds for the leaf hook histories below,
+whose by-value hook keys must leave leaf_key_Map.
 
 The law L12, leaf hook, approved by Martin Adamko (GitHub attitude),
 2026-12-09: for every leaf hook and every two inputs that are equal after each
@@ -143,9 +144,9 @@ a held input instance back to æ, and build some inputs around canonical
 children. A cycle hashes and drops a value, then collects it, with or without
 destroy(), and hashes equal data before and after its cleanup runs: a collect
 step calls gc() and goes on at once, so the table still holds the dead entry.
-Every hash rebuilds a fresh input with rotated key order (and rotated arrays
-under sortArrays), because æ answers a seen input instance from a memo before
-the table lookup runs. The driver observes for each hash which held results it is
+Every hash rebuilds a fresh input with rotated key order (rotated arrays
+under sortArrays, and NaN with another bit pattern on odd orders), because
+æ answers a seen input instance from a memo before the table lookup runs. The driver observes for each hash which held results it is
 === to, a copy of the canonical value, whether æ(c) === c, and whether each
 c[k] is æ(d[k]). A WeakMap from each returned reference to its first epoch
 tells whether a return is from before the last destroy(). Production's
@@ -184,7 +185,8 @@ const ORACLE_RUNS = oracleRuns(15);
 // ---------------------------------------------------------------- histories
 
 type Leaf = string | number | bigint | boolean | null | undefined;
-type Key = "a" | "b" | "c";
+const KEYS = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q"] as const;
+type Key = (typeof KEYS)[number];
 
 interface RecordShape {
 	kind: "record";
@@ -322,7 +324,19 @@ const inner: fc.Arbitrary<Shape> = fc.oneof(
 	{ arbitrary: recordOf(leaf), weight: 1 },
 	{ arbitrary: tupleOf(leaf), weight: 1 },
 );
-const top: fc.Arbitrary<TopShape> = fc.oneof(recordOf(inner), tupleOf(inner));
+const wideRecord: fc.Arbitrary<RecordShape> = fc.record({
+	kind: fc.constant("record" as const),
+	entries: fc.uniqueArray(fc.tuple(fc.constantFrom(...KEYS), leaf), {
+		minLength: 16,
+		maxLength: KEYS.length,
+		selector: ([name]) => name,
+	}),
+});
+const top: fc.Arbitrary<TopShape> = fc.oneof(
+	{ arbitrary: recordOf(inner), weight: 4 },
+	{ arbitrary: tupleOf(inner), weight: 4 },
+	{ arbitrary: wideRecord, weight: 1 },
+);
 
 const slot = fc.nat(3);
 
@@ -739,13 +753,17 @@ function rotate<T>(items: Array<T>, order: number): Array<T> {
 	return [...items.slice(shift), ...items.slice(0, shift)];
 }
 
+const OTHER_NAN = new Float64Array(new Uint32Array([1, 0x7ff80000]).buffer)[0];
+
 // A fresh input, never a plan object: records get their keys in a rotated
-// order, and under sortArrays tuples get their items rotated too.
+// order, under sortArrays tuples get their items rotated too, and an odd
+// order gives NaN another bit pattern.
 function rebuild(value: Data, order: number, sortArrays: boolean): Data {
 	if (Array.isArray(value)) {
 		const items = value.map((item) => rebuild(item, order, sortArrays));
 		return sortArrays ? rotate(items, order) : items;
 	}
+	if (Number.isNaN(value) && order % 2 === 1) return OTHER_NAN;
 	if (typeof value !== "object" || value === null) return value;
 	const record: DataRecord = {};
 	for (const name of rotate(Object.keys(value), order)) {
@@ -1368,6 +1386,19 @@ const constructed = [
 				{ kind: "invalid", item: 1, nested: true },
 				hashOf(1),
 			],
+		}),
+	},
+	{
+		name: "records of 17 and 16 keys in reverse order with NaN values, hashed again with another NaN bit pattern",
+		enters: [HELD_REHASHED, DIFFERENT_HELD],
+		build: (generated: History): History => ({
+			sortArrays: generated.sortArrays,
+			freeze: generated.freeze,
+			pool: [
+				{ kind: "record", entries: [...KEYS].reverse().map((name): [Key, Shape] => [name, Number.NaN]) },
+				{ kind: "record", entries: KEYS.slice(0, 16).reverse().map((name): [Key, Shape] => [name, Number.NaN]) },
+			],
+			commands: [hashOf(0), hashOf(1)],
 		}),
 	},
 ];
@@ -2201,6 +2232,8 @@ type InputKind = (typeof INPUT_KINDS)[number];
 
 interface InputHistory {
 	kind: InputKind;
+	/** Whether the instance has a leaf hook that keys every object, so only the top-level check can refuse it (README.md:50). */
+	hook: boolean;
 }
 
 class Point {
@@ -2274,7 +2307,7 @@ function inputModel(history: InputHistory): InputOutcome {
 }
 
 function inputDriver(history: InputHistory, observe: (checkpoint: string, value: unknown) => void): void {
-	const [æ] = createHaesh();
+	const [æ] = createHaesh(history.hook ? { leaf: () => "key" } : {});
 	const input = inputOf(history.kind);
 	try {
 		const result: unknown = æ(input as ObjectValue);
@@ -2308,8 +2341,11 @@ oracleProperty({
 		limits:
 			"Top-level inputs only, one call per fresh instance, Array subclasses and proxies are not covered.",
 	},
-	histories: INPUT_KINDS.map((kind): InputHistory => ({ kind })),
-	label: (history) => history.kind,
+	histories: INPUT_KINDS.flatMap((kind): Array<InputHistory> => [
+		{ kind, hook: false },
+		{ kind, hook: true },
+	]),
+	label: (history) => (history.hook ? `${history.kind} with a leaf hook that keys every object` : history.kind),
 	model: inputModel,
 	driver: inputDriver,
 	check: checkInput,
@@ -2331,17 +2367,17 @@ oracleProperty({
 
 // ---------------------------------------------------------------- sortArrays order
 
-// Each history hashes tuples of a few leaves, some with one nested tuple, and
-// holds every result. The plan's item order is the input's order.
-type OrderLeaf = "x" | "y" | 0;
-type OrderTuple = Array<OrderLeaf | Array<OrderLeaf>>;
+// Each history hashes tuples of a few leaves of every primitive kind, some
+// with nested tuples, and holds every result. The plan's item order is the
+// input's order.
+type OrderTuple = Array<Leaf | Array<Leaf>>;
 
 interface OrderHistory {
 	sortArrays: boolean | undefined;
 	tuples: Array<OrderTuple>;
 }
 
-const orderLeaf = fc.constantFrom<OrderLeaf>("x", "y", 0);
+const orderLeaf = fc.constantFrom<Leaf>("x", "y", 0, 1, 0.5, Number.NaN, 1n, true, false, null, undefined);
 const orderTuple: fc.Arbitrary<OrderTuple> = fc.array(
 	fc.oneof(
 		{ arbitrary: orderLeaf, weight: 3 },
@@ -2428,7 +2464,12 @@ function checkOrder(history: OrderHistory, trace: ReadonlyArray<Observation>, ex
 	for (const observation of trace) {
 		if (observation.checkpoint !== "hash") continue;
 		const hash = observation.value as OrderObservation;
-		if (hash.sameAs === undefined) continue;
+		if (hash.sameAs === undefined) {
+			return violation("hash", `step ${hash.step} threw instead of returning an instance`, L11, {
+				actual: hash.error ?? null,
+				expected: "an instance",
+			});
+		}
 		if (expected.sortArrays) {
 			if (!sameList(hash.sameAs, expected.sameMembers[hash.step])) {
 				return violation("hash", `under sortArrays, step ${hash.step} is not the one instance of its multiset`, L11, {
@@ -2436,7 +2477,7 @@ function checkOrder(history: OrderHistory, trace: ReadonlyArray<Observation>, ex
 					expected: expected.sameMembers[hash.step],
 				});
 			}
-			if (JSON.stringify(hash.value) !== JSON.stringify(expected.values[hash.step])) {
+			if (structuralKey(hash.value, false) !== structuralKey(expected.values[hash.step], false)) {
 				return violation("hash", `under sortArrays, step ${hash.step} does not keep the order first seen`, L11, {
 					actual: hash.value,
 					expected: expected.values[hash.step],
@@ -2460,6 +2501,8 @@ function checkOrder(history: OrderHistory, trace: ReadonlyArray<Observation>, ex
 const REORDERED = "same members in another order";
 const ORDER_SORTED = 'tuples ["x", "y"], [["y", "x"], 0] and [0, ["x", "y"]] under sortArrays';
 const ORDER_UNSORTED = 'tuples ["x", "y"] and ["y", "x"] with sortArrays false';
+const ORDER_PRIMITIVES = "pairs of numbers, NaN and booleans, each in both orders under sortArrays";
+const ORDER_OBJECTS = 'two nulls, nested tuples in both orders, then ["x", null] and ["x", ["y"]] under sortArrays';
 
 oracleProperty({
 	owns: ["src/index.ts#createHaesh"],
@@ -2470,7 +2513,7 @@ oracleProperty({
 		authority:
 			'README.md:40 ("Treat arrays as unordered multisets instead of ordered Tuples"). Approved by Martin Adamko (GitHub attitude), 2026-12-09.',
 		limits:
-			'Tuples of the leaves "x", "y" and 0, nested one level. Every result is held, so first seen is never forgotten; no gc or destroy(). Records are not generated here.',
+			"Tuples of strings, numbers with NaN, a bigint, booleans, null and undefined, nested one level. Every result is held, so first seen is never forgotten; no gc or destroy(). Records, functions, -0 and hook leaves are not generated here; sorted tuples with hook leaves are in the leaf hook histories.",
 	},
 	histories: {
 		arbitrary: fc.record({
@@ -2495,6 +2538,22 @@ oracleProperty({
 				enters: [REORDERED],
 				build: (): OrderHistory => ({ sortArrays: false, tuples: [["x", "y"], ["y", "x"]] }),
 			},
+			{
+				name: ORDER_PRIMITIVES,
+				enters: [REORDERED],
+				build: (): OrderHistory => ({
+					sortArrays: true,
+					tuples: [[0, 1], [1, 0], [Number.NaN, 0], [0, Number.NaN], [true, false], [false, true]],
+				}),
+			},
+			{
+				name: ORDER_OBJECTS,
+				enters: [REORDERED],
+				build: (): OrderHistory => ({
+					sortArrays: true,
+					tuples: [[null, null], [["x"], ["y"]], [["y"], ["x"]], ["x", null], ["x", ["y"]]],
+				}),
+			},
 		],
 	},
 	model: orderModel,
@@ -2513,6 +2572,17 @@ oracleProperty({
 				trace.map((observation) =>
 					observation.checkpoint === "hash" && (observation.value as OrderObservation).step === 2
 						? { checkpoint: "hash", value: { ...(observation.value as OrderObservation), value: [0, ["x", "y"]] } }
+						: observation,
+				),
+		},
+		{
+			name: "under sortArrays a tuple throws",
+			law: L11,
+			history: { constructed: ORDER_OBJECTS },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "hash" && (observation.value as OrderObservation).step === 0
+						? { checkpoint: "hash", value: { step: 0, error: "TypeError" } }
 						: observation,
 				),
 		},
@@ -3414,6 +3484,25 @@ const hookConstructed = [
 				{ kind: "tuple", items: [{ kind: "date", time: 0, instance: 1 }, 0] },
 			],
 			commands: [hookHashOf(0), hookHashOf(1), { kind: "drop", slot: 0 }, { kind: "gc" }, hookHashOf(1)],
+		}),
+	},
+	{
+		name: "under sortArrays a tuple holds a Box and Dates of two times, hashed twice",
+		enters: [KEY_SHARED],
+		build: (generated: HookHistory): HookHistory => ({
+			freeze: generated.freeze,
+			sortArrays: true,
+			pool: [
+				{
+					kind: "tuple",
+					items: [
+						{ kind: "box", instance: 0 },
+						{ kind: "date", time: 1, instance: 0 },
+						{ kind: "date", time: 0, instance: 0 },
+					],
+				},
+			],
+			commands: [hookHashOf(0), hookHashOf(0, 1)],
 		}),
 	},
 ];
