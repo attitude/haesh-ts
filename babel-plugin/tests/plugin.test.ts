@@ -38,10 +38,11 @@ describe("component wrapping (memo)", () => {
 		expect(out).toContain("App = __haeshMemo(App);");
 	});
 
-	test("2. const Button = (props) => <button/> is wrapped", () => {
+	test("2. const Button = (props) => <button/> is wrapped and keeps its name", () => {
 		const out = run(`const Button = (props) => <button {...props} />`);
-		expect(out).toContain("__haeshMemo(");
-		expect(out).toContain("const Button =");
+		expect(out).toContain("const Button = __haeshMemo(");
+		expect(out).toContain('Button.displayName ??= "Button";');
+		expect(run(out!)).toBeNull();
 	});
 
 	test("3. export default function App is kept and reassigned as App = __haeshMemo(App)", () => {

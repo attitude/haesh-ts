@@ -150,8 +150,10 @@ function wrapFunctionDeclaration(
 
 function wrapVariableDeclaration(
 	declPath: NodePath<t.VariableDeclaration>,
+	stmt: NodePath,
 	state: HaeshState
 ): void {
+	const named: t.Statement[] = [];
 	for (const declaratorPath of declPath.get("declarations")) {
 		const d = declaratorPath.node;
 		if (!t.isIdentifier(d.id) || !isComponentName(d.id.name)) continue;
@@ -164,7 +166,13 @@ function wrapVariableDeclaration(
 		if (!hasJsx(initPath)) continue;
 		markMemo(state);
 		initPath.replaceWith(memoCall(init));
+		named.push(
+			t.expressionStatement(
+				t.assignmentExpression("??=", t.memberExpression(t.identifier(d.id.name), t.identifier("displayName")), t.stringLiteral(d.id.name))
+			)
+		);
 	}
+	stmt.insertAfter(named);
 }
 
 function wrapDefaultExport(
@@ -186,13 +194,13 @@ function handleTopLevel(stmt: NodePath, state: HaeshState): void {
 	if (stmt.isFunctionDeclaration()) {
 		wrapFunctionDeclaration(stmt, stmt, state);
 	} else if (stmt.isVariableDeclaration()) {
-		wrapVariableDeclaration(stmt, state);
+		wrapVariableDeclaration(stmt, stmt, state);
 	} else if (stmt.isExportNamedDeclaration() && stmt.node.declaration) {
 		const declPath = stmt.get("declaration") as NodePath;
 		if (declPath.isFunctionDeclaration()) {
 			wrapFunctionDeclaration(declPath, stmt, state);
 		} else if (declPath.isVariableDeclaration()) {
-			wrapVariableDeclaration(declPath, state);
+			wrapVariableDeclaration(declPath, stmt, state);
 		}
 	} else if (stmt.isExportDefaultDeclaration()) {
 		wrapDefaultExport(stmt, state);
