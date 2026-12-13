@@ -33,7 +33,7 @@ const benchmarks: Benchmark[] = [
 	{ file: "benchmark.honest.ts", runtime: "bun", limit: 0.1, floor: 0, cases: (output) => honest(output.split("==========")[0]) },
 	{ file: "benchmark.wide.ts", runtime: "bun", limit: 0.1, floor: 250, cases: wide },
 	{ file: "benchmark.wide.ts", runtime: "node", limit: Infinity, floor: 0, cases: wide },
-	{ file: "benchmark.strings.ts", runtime: "bun", limit: 0.1, floor: 0, cases: strings },
+	{ file: "benchmark.strings.ts", runtime: "bun", limit: 0.1, floor: 250, cases: strings },
 	{ file: "benchmark.strings.ts", runtime: "node", limit: Infinity, floor: 0, cases: strings },
 	{ file: "benchmark.memory.ts", runtime: "bun", limit: 0.02, floor: 0, cases: matches(/^(.+ \(bytes\)) ([\d.]+)$/gm) },
 ];
