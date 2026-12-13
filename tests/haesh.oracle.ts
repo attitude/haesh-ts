@@ -147,6 +147,15 @@ hashes the whole string; a cache that ignores a block of sampled characters
 puts every pair that differs there in one slot, about 1 pair in 3. Its
 histories are seeds: the driver derives the pairs, fills every unsampled
 character with z, and counts calls as for reuse.
+ref state shape, decided by Martin Adamko (GitHub attitude) on 2026-12-13:
+the ref state is part of the contract, and `ref` receives one object with
+node_table, node_entry_Map, leaf_key_Map and input_node_Map (README.md:43).
+The law reads this as one call during createHaesh, and takes the kind of
+each field from the exported State type: node_table and leaf_key_Map are
+Maps, node_entry_Map and input_node_Map are WeakMaps. The driver reads the
+field kinds after createHaesh, after every destroy() and at the end of each
+history, and records an error that its own reads of the state throw, so a
+check rejects it.
 Previous hint, approved as a law by Martin Adamko (GitHub attitude) on
 2026-12-13: for every hash of data v with a previous p, æ(v, p) === æ(v), and
 a p that is not a canonical result of the instance (a plain object, a result
@@ -866,17 +875,39 @@ function frozennessOf(value: unknown): Frozenness {
 	return frozen === 0 ? "none" : "some";
 }
 
-/** Entry counts of the internal state that `ref` exposes, read after every result was dropped and collected. */
+/** Entry counts of the internal state that `ref` exposes, read after every result was dropped and collected, or the error the read threw. */
 interface StateObservation {
-	node_table: number;
-	leaf_key_Map: number;
+	node_table?: number;
+	leaf_key_Map?: number;
+	error?: string;
 }
 
 function sizesOf(state: State): StateObservation {
-	return {
-		node_table: state.node_table.size,
-		leaf_key_Map: state.leaf_key_Map.size,
-	};
+	try {
+		return { node_table: state.node_table.size, leaf_key_Map: state.leaf_key_Map.size };
+	} catch (error) {
+		return { error: messageOf(error) };
+	}
+}
+
+/** Where in the history it was read, how many times `ref` was called, and the brand of each field of State on the object it last received. */
+interface RefObservation {
+	at: string;
+	calls: number;
+	fields: Record<string, string> | null;
+}
+
+const REF_FIELDS: Record<keyof State, string> = {
+	input_node_Map: "[object WeakMap]",
+	leaf_key_Map: "[object Map]",
+	node_entry_Map: "[object WeakMap]",
+	node_table: "[object Map]",
+};
+
+function fieldsOf(state: State): Record<string, string> {
+	return Object.fromEntries(
+		Object.keys(REF_FIELDS).map((name) => [name, Object.prototype.toString.call(state[name as keyof State])]),
+	);
 }
 
 /** createHaesh itself, and errors production raised outside an æ call (its cleanup callbacks). */
@@ -1284,10 +1315,14 @@ async function driver(
 	try {
 		let instance: ReturnType<typeof createHaesh>;
 		let state: State | undefined;
+		let calls = 0;
+		const observeRef = (at: string) =>
+			observe("ref", { at, calls, fields: state === undefined ? null : fieldsOf(state) } satisfies RefObservation);
 		try {
 			const options: CreateOptions = {
 				ref: (exposed) => {
 					state = exposed;
+					calls += 1;
 				},
 			};
 			if (plan.sortArrays !== undefined) options.sortArrays = plan.sortArrays;
@@ -1299,6 +1334,7 @@ async function driver(
 			observe("create", { errors: [messageOf(error)] } satisfies ErrorsObservation);
 			return;
 		}
+		observeRef("createHaesh");
 		const [æ, destroy] = instance;
 		const collected: Array<number> = [];
 		const [other] = createHaesh({ sortArrays: plan.sortArrays, freeze: plan.freeze });
@@ -1347,6 +1383,7 @@ async function driver(
 				case "destroy":
 					destroy();
 					run.returns.epoch += 1;
+					observeRef(`destroy() at step ${index}`);
 					break;
 				case "rehash":
 					rehashStep(run, index, step);
@@ -1361,6 +1398,7 @@ async function driver(
 			run.inputs.clear();
 			await collectGarbage(collect, run, collected);
 		}
+		observeRef("the end of the history");
 		if (drain && state !== undefined) observe("state", sizesOf(state));
 		observe("uncaught", { errors } satisfies ErrorsObservation);
 	} finally {
@@ -1937,7 +1975,7 @@ oracleProperty({
 	...shared,
 	owns: ["src/index.ts#createHaesh"],
 	id: "haesh-same-data-same-reference",
-	work: { ratio: 1.05 },
+	work: { ratio: 1.02 },
 	law: {
 		statement:
 			"For every history on one instance and every datum d whose result c the caller still holds, with no destroy() since c was returned, æ(d′) === c for every fresh structurally equal d′ (records in any key order, tuples in order, any order with sortArrays).",
@@ -2177,6 +2215,12 @@ function checkStateEmpty(plan: Plan | HookPlan, trace: ReadonlyArray<Observation
 		});
 	}
 	const sizes = observation.value as StateObservation;
+	if (sizes.error !== undefined) {
+		return violation("state", `reading the state that ref exposes threw: ${sizes.error}`, L10, {
+			actual: sizes,
+			expected: { node_table: 0, leaf_key_Map: 0 },
+		});
+	}
 	const left = Object.entries(sizes).filter(([, size]) => size !== 0);
 	if (left.length > 0) {
 		return violation(
@@ -2215,6 +2259,57 @@ oracleProperty({
 						? { checkpoint: "state", value: { ...(observation.value as StateObservation), node_table: 1 } }
 						: observation,
 				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- ref state shape
+
+const L18 = "ref state shape";
+
+function checkRefShape(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
+	const expected = { calls: 1, fields: REF_FIELDS };
+	const refs = trace.filter((observation) => observation.checkpoint === "ref");
+	if (refs.length === 0) {
+		return violation("ref", "the driver never read the state that ref exposes", L18, { actual: null, expected });
+	}
+	for (const observation of refs) {
+		const ref = observation.value as RefObservation;
+		const actual = { calls: ref.calls, fields: ref.fields };
+		if (JSON.stringify(actual) === JSON.stringify(expected)) continue;
+		return violation("ref", `after ${ref.at}, ref was called ${ref.calls} times, and the object it received has other fields or kinds`, L18, {
+			actual,
+			expected,
+		});
+	}
+	return pass;
+}
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-ref-state-shape",
+	law: {
+		statement:
+			"For every history, `ref` is called once, during createHaesh, with one object; after createHaesh, after every destroy() and at the end of the history, that object has the fields input_node_Map and node_entry_Map, each a WeakMap, and leaf_key_Map and node_table, each a Map.",
+		authority:
+			'README.md:43 ("Optional reference to the internal state (tests, debugging)") and the exported State type. Decision by Martin Adamko (GitHub attitude), 2026-12-13: the ref state is part of the contract; `ref` receives one object with node_table, node_entry_Map, leaf_key_Map and input_node_Map. The kind of each field is the one the exported State type declares (src/index.ts, State).',
+		limits:
+			"Only the kind of each State field is judged, read with Object.prototype.toString, not what the maps hold: the ref state laws judge their entries. Other fields on the object are not judged.",
+	},
+	histories,
+	check: checkRefShape,
+	calibrations: [
+		{
+			name: "the ref state has no node_entry_Map",
+			law: L18,
+			history: { constructed: CLEAN },
+			corrupt: (trace) =>
+				trace.map((observation) => {
+					if (observation.checkpoint !== "ref") return observation;
+					const { node_entry_Map: _dropped, ...fields } = (observation.value as RefObservation).fields ?? {};
+					return { checkpoint: "ref", value: { ...(observation.value as RefObservation), fields } };
+				}),
 		},
 	],
 });
@@ -2959,6 +3054,7 @@ const ORDER_OBJECTS = 'two nulls, nested tuples in both orders, then ["x", null]
 oracleProperty({
 	owns: ["src/index.ts#createHaesh"],
 	id: "haesh-sort-arrays-order",
+	work: { ratio: 1.02 },
 	law: {
 		statement:
 			"With sortArrays on, for every two tuples with the same members as a multiset, æ returns one instance, whose item order is the order first seen. With sortArrays off or omitted, tuples with the same members in a different order give different instances.",
@@ -3530,6 +3626,8 @@ interface HookObservation {
 	inner?: Array<string>;
 	/** The driver's name of the instance found at each hook position of the result. */
 	instances?: Record<string, string>;
+	/** An error that the driver's own reads threw, such as a read of the state that `ref` exposes. */
+	readError?: string;
 }
 
 interface HookRun {
@@ -3669,7 +3767,11 @@ async function hookDriver(
 			const step = plan.steps[index];
 			switch (step.kind) {
 				case "hash":
-					hookHashStep(hook, index, step);
+					try {
+						hookHashStep(hook, index, step);
+					} catch (error) {
+						observe("hash", { step: index, readError: messageOf(error) } satisfies HookObservation);
+					}
 					break;
 				case "drop":
 					run.held.delete(step.target);
@@ -3717,6 +3819,12 @@ function checkLeafHook(plan: HookPlan, trace: ReadonlyArray<Observation>, expect
 		const seen = observed.get(hash.step);
 		if (seen === undefined) {
 			return violation("hash", `step ${hash.step} was not observed`, L12, { actual: null, expected: "an observation" });
+		}
+		if (seen.readError !== undefined) {
+			return violation("hash", `the driver's read at step ${hash.step} threw: ${seen.readError}`, L12, {
+				actual: seen.readError,
+				expected: "no error",
+			});
 		}
 		if (hash.error !== undefined) {
 			const owed = hash.error === "hook" ? `Error: ${HOOK_ERROR}` : "TypeError";
