@@ -1,0 +1,84 @@
+import { $ } from "bun";
+import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+/** One benchmark file on one runtime, the allowed increase of each case, and how to read the cases from its output. */
+interface Benchmark {
+	file: string;
+	runtime: "bun" | "node";
+	limit: number;
+	cases: (output: string) => Array<[string, number]>;
+}
+
+/** The values of one case across rounds, per tree. */
+interface Samples {
+	limit: number;
+	base: number[];
+	head: number[];
+}
+
+const rounds = 7;
+
+function matches(pattern: RegExp) {
+	return (output: string) => Array.from(output.matchAll(pattern), (match): [string, number] => [match[1], Number(match[2])]);
+}
+
+const honest = matches(/^ {2}(.+?) +([\d.]+) ns\/op/gm);
+const wide = matches(/^(\w+ \d+) (\d+)$/gm);
+const strings = matches(/^(\d+ [a-z ]+) (\d+)$/gm);
+
+const benchmarks: Benchmark[] = [
+	{ file: "benchmark.honest.ts", runtime: "bun", limit: 0.1, cases: (output) => honest(output.split("==========")[0]) },
+	{ file: "benchmark.wide.ts", runtime: "bun", limit: 0.1, cases: wide },
+	{ file: "benchmark.wide.ts", runtime: "node", limit: 0.1, cases: wide },
+	{ file: "benchmark.strings.ts", runtime: "bun", limit: 0.1, cases: strings },
+	{ file: "benchmark.strings.ts", runtime: "node", limit: 0.1, cases: strings },
+	{ file: "benchmark.memory.ts", runtime: "bun", limit: 0.02, cases: matches(/^(.+ \(bytes\)) ([\d.]+)$/gm) },
+];
+
+function median(values: number[]) {
+	return values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
+}
+
+function run({ file, runtime }: Benchmark, cwd: string) {
+	const result = Bun.spawnSync([runtime, file], { cwd });
+	if (result.exitCode !== 0) throw new Error(`${runtime} ${file} failed in ${cwd}\n${result.stderr}`);
+	return result.stdout.toString();
+}
+
+const root = await mkdtemp(join(tmpdir(), "haesh-bench-"));
+const trees = { base: join(root, "base"), head: join(root, "head") };
+try {
+	for (const tree of Object.values(trees)) {
+		await mkdir(tree);
+		for (const file of new Set(benchmarks.map((benchmark) => benchmark.file))) await cp(file, join(tree, file));
+		await symlink(join(process.cwd(), "node_modules"), join(tree, "node_modules"));
+	}
+	await $`git archive ${process.argv[2]} src | tar -x -C ${trees.base}`;
+	await cp("src", join(trees.head, "src"), { recursive: true });
+
+	const samples = new Map<string, Samples>();
+	for (let round = 0; round < rounds; round++) {
+		for (const benchmark of benchmarks) {
+			for (const tree of round % 2 ? (["head", "base"] as const) : (["base", "head"] as const)) {
+				for (const [name, value] of benchmark.cases(run(benchmark, trees[tree]))) {
+					const key = `${benchmark.runtime} ${benchmark.file} ${name}`;
+					const entry = samples.get(key) ?? { limit: benchmark.limit, base: [], head: [] };
+					entry[tree].push(value);
+					samples.set(key, entry);
+				}
+			}
+		}
+	}
+
+	console.log("| Case | Base | Head | Change | Result |\n| --- | ---: | ---: | ---: | --- |");
+	for (const [name, { limit, ...values }] of samples) {
+		const change = median(values.head) / median(values.base) - 1;
+		const pass = change <= limit;
+		if (!pass) process.exitCode = 1;
+		console.log(`| ${name} | ${median(values.base).toFixed(1)} | ${median(values.head).toFixed(1)} | ${(change * 100).toFixed(1)}% | ${pass ? "pass" : "fail"} |`);
+	}
+} finally {
+	await rm(root, { recursive: true });
+}

@@ -181,6 +181,7 @@ The plugins add `haesh-react/runtime` imports to your source files. Install `hae
 | `bun run test:oracle` | Runs the oracle laws in `tests/*.oracle.ts` with Vitest |
 | `bun run test:gaps` | Runs mutation testing on the core, `transform-core` and `babel-plugin`, and reports changes that no oracle law catches. A full run judges about 700 mutants and takes more than 3 hours on an Apple M5 |
 | `bun run test:gaps:diff` | Runs the same check on only the lines changed against `origin/main`. A change the size of #27, #28 and #29 gives about 50 mutants and takes about 6 minutes on an Apple M5 |
+| `bun run bench:compare <ref>` | Runs the benchmarks seven times on the core of `<ref>` and of the working tree, and fails if a case is more than 10% slower or uses more than 2% more heap. The pull request check runs it against the base commit |
 | `bun run typecheck` | Type-checks `src/` and `tests/` |
 | `bun run lint` | Runs ESLint |
 | `bun run dist` | Builds the core into `dist/` |
