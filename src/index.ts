@@ -696,8 +696,7 @@ export function createHaesh<Leaf extends object = Function>(
 		}
 		walking = false;
 		canonical = undefined;
-		if (addedEntries.length === 1) registry.register(node, addedEntries[0]);
-		else if (addedEntries.length > 1) registry.register(node, addedEntries.slice());
+		if (addedEntries.length !== 0) registry.register(node, addedEntries.length === 1 ? addedEntries[0] : addedEntries.slice());
 		if (addedEntries.length !== 0 || walkKeys.size !== 0) resetWalk();
 		if (node !== value) state.input_node_Map.set(value, node);
 		return node as ReadonlyDeep<T>;

@@ -15,6 +15,9 @@ Object.isFrozen(æ({ a: [1] }).a) // → true when freeze is true, false otherwi
 æ({ a: [1n, null, undefined, NaN, 'x'] }) // → returns, never throws
 const old = æ({ a: 1 }); destroy()
 æ({ a: 1 }) !== old; æ(old) !== old // → true: no reference from before destroy() comes back
+æ([v]) for 64 held different numbers v chosen without the seed // → no node_table chain longer than 2
+æ(c) // → no FinalizationRegistry register call when the call adds no node
+æ({ a: s }) twice for a string s of 4,096 characters // → the second call makes at most 24 charCodeAt calls on s
 ```
 
 Why can a held value lose its identity after a cleanup?
@@ -101,6 +104,34 @@ driver fingerprints the node table and the exposed maps before and after a
 call that throws, so a walk that stored a nested record or a new key before
 the throw must undo it.
 
+Laws approved by Martin Adamko (GitHub attitude), 2026-12-13. Hash spread:
+for every 64 held values chosen without knowledge of the instance seed that
+differ in one leaf of one type (a string of at least 4,096 characters, a
+number, or a shorter string), the longest chain in the node_table that `ref`
+exposes is at most 2 (README.md:14, 43). The bound holds only for such values
+by the maintainer's decision of 2026-12-10 that the seed is the guard: the
+random per-instance seed, not the hash, defends against hash flooding, so
+doubles crafted from a known seed can make longer chains. A hash that ignores
+the leaf puts all 64 values in one chain; one shared 32-bit hash is allowed,
+because an integer n and the double whose low word is n share a hash for some
+seeds. Its histories pin the instance seed through Math.random.
+Registry calls: an æ call that adds no node makes no FinalizationRegistry
+register call. The driver counts the calls made inside its æ calls, and the
+model owes none for æ(c) right after c is returned, for æ(d[k]) right after
+æ(d), and for fresh data equal to a held result. A long string is matched
+by its whole value: the same-reference law has a history that hashes a
+4,096-character string, holds a record of a second one that differs from it
+in one character, collects garbage, and hashes that record again.
+Long-string reuse, approved by Martin Adamko, 2026-12-13: a string s of at
+least 4,096 characters hashed again, with no gc, collect or destroy() step and
+no other long string between, makes at most 24 charCodeAt calls on s, so it
+does not hash s again (README.md:148). The destroy() exclusion was decided by
+the architect on 2026-12-13 under Martin Adamko's written standing authority
+of that date to improve and update the oracles, on the basis of his decision
+that destroy() frees memory; the cache is cleared at src/index.ts:709. The
+driver counts String.prototype.charCodeAt calls on strings equal to s, also
+when s is built again as a separate string.
+
 The model keys each datum by a tagged structural string, so undefined and a
 missing key differ, and 1, "1", 1n and true differ; an omitted sortArrays is
 false. It walks the plan, tracks which hash results the caller holds and the
@@ -135,7 +166,12 @@ reference, not for identity with held results: the identity law is stated
 for fresh data. Garbage collection is forced with gc() and short timeouts,
 so a value that the engine keeps alive is not collected in that history;
 production keeps its last result alive until the next æ call. The reach
-counts show how often collection happened.
+counts show how often collection happened. The reach of the held long string
+re-hashed after gc records that a gc step ran, not that the WeakRef string
+hash cache was cleared. Which characters the long-string cache samples is not
+yet covered: two long strings of one length that differ in a sampled
+character share a cache slot in about 1 pair in 64 without any defect, so a
+bound on their alternating hash steps would have to restate the slot function.
 */
 import fc from "fast-check";
 import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
@@ -245,12 +281,15 @@ interface History {
 // A small leaf pool makes equal data and shared subtrees common.
 // -0 is left out (a limit); NaN, Infinity, 1n, true and "" sit beside 0 and 1
 // so a type-confusing key would collide.
+const LONG = "z".repeat(4096);
+const LONG_PEER = `${"z".repeat(100)}w${"z".repeat(3995)}`;
+
 const leaf = fc.constantFrom<Leaf>(
 	"x",
 	"y",
 	"",
-	"z".repeat(4096),
-	`${"z".repeat(100)}w${"z".repeat(3995)}`,
+	LONG,
+	LONG_PEER,
 	0,
 	1,
 	0.5,
@@ -574,7 +613,14 @@ interface NestedObservation {
 	key: string;
 	sameAsChild?: boolean;
 	inParent?: boolean;
+	registered?: number;
 	error?: string;
+}
+
+/** FinalizationRegistry.prototype.register calls made inside the æ call of the result and inside æ(c). */
+interface RegisteredObservation {
+	result: number;
+	again: number;
 }
 
 interface HashObservation {
@@ -587,6 +633,7 @@ interface HashObservation {
 	/** Which of this step's æ returns came from before the last destroy(). */
 	stale?: Array<string>;
 	frozen?: Frozenness;
+	registered?: RegisteredObservation;
 }
 
 interface RehashObservation {
@@ -732,26 +779,24 @@ function shallowInput(
 	return input as ObjectValue | ArrayValue;
 }
 
-function nestedOf(
-	æ: Haesh,
-	canonical: object,
-	step: HashStep,
-	sortArrays: boolean,
-	returns: Returns,
-	stale: Array<string>,
-): Array<NestedObservation> {
+function nestedOf(run: Run, meter: Meter, canonical: object, step: HashStep, stale: Array<string>): Array<NestedObservation> {
+	const { æ, sortArrays, returns } = run;
 	const parent = canonical as Record<string, unknown>;
 	const nested: Array<NestedObservation> = [];
 	for (const name of Object.keys(step.data)) {
 		const child = (step.data as Record<string, Data>)[name];
 		if (typeof child !== "object" || child === null) continue;
 		try {
-			const shared: unknown = æ(freshInput(child, step.order + 1, sortArrays));
+			const input = freshInput(child, step.order + 1, sortArrays);
+			const before = meter.registered;
+			const shared: unknown = æ(input);
+			const registered = meter.registered - before;
 			if (staleReturn(returns, shared)) stale.push(`nested ${name}`);
 			nested.push({
 				key: name,
 				sameAsChild: parent[name] === shared,
 				inParent: Object.values(parent).includes(shared),
+				registered,
 			});
 		} catch (error) {
 			nested.push({ key: name, error: messageOf(error) });
@@ -763,6 +808,11 @@ function nestedOf(
 // The driver's view of the instance under test. Held results, their input
 // instances and weak references to every result live here; a drop deletes the
 // result and its input.
+interface Meter {
+	open: boolean;
+	registered: number;
+}
+
 interface Run {
 	æ: Haesh;
 	sortArrays: boolean;
@@ -777,16 +827,19 @@ interface Run {
 // Synchronous on purpose: the canonical value lives only in this frame and in
 // `held`, so dropping it from `held` leaves nothing in the async driver frame
 // that would keep it alive across a gc step.
-function hashStep(run: Run, index: number, step: HashStep): void {
+function hashStep(run: Run, meter: Meter, index: number, step: HashStep): void {
 	const { æ, sortArrays, held, returns, observe } = run;
 	const stale: Array<string> = [];
 	let input: ObjectValue | ArrayValue;
 	let canonical: object;
+	let result: number;
 	try {
 		input = step.shallow
 			? shallowInput(æ, step.data, step.order, sortArrays, returns, stale)
 			: freshInput(step.data, step.order, sortArrays);
+		const before = meter.registered;
 		canonical = æ(input) as object;
+		result = meter.registered - before;
 	} catch (error) {
 		observe("hash", { step: index, error: messageOf(error) } satisfies HashObservation);
 		return;
@@ -794,6 +847,7 @@ function hashStep(run: Run, index: number, step: HashStep): void {
 	if (staleReturn(returns, canonical)) stale.push("result");
 	const sameAs = [...held].filter(([, value]) => value === canonical).map(([peer]) => peer);
 	let again: boolean | string;
+	const beforeAgain = meter.registered;
 	try {
 		const repeated: unknown = æ(canonical as ObjectValue);
 		if (staleReturn(returns, repeated)) stale.push("again");
@@ -801,7 +855,8 @@ function hashStep(run: Run, index: number, step: HashStep): void {
 	} catch (error) {
 		again = messageOf(error);
 	}
-	const nested = nestedOf(æ, canonical, step, sortArrays, returns, stale);
+	const registered = { result, again: meter.registered - beforeAgain };
+	const nested = nestedOf(run, meter, canonical, step, stale);
 	observe("hash", {
 		step: index,
 		sameAs,
@@ -810,6 +865,7 @@ function hashStep(run: Run, index: number, step: HashStep): void {
 		nested,
 		stale,
 		frozen: frozennessOf(canonical),
+		registered,
 	} satisfies HashObservation);
 	held.set(index, canonical);
 	run.inputs.set(index, input);
@@ -914,6 +970,31 @@ async function collectGarbage(collect: () => void, run: Run, collected: Array<nu
 // an uncaught exception. While the driver runs, it takes the process's
 // listeners for that event and records each error, so the check rejects it
 // instead of the test run failing on it.
+function meterRegistry(meter: Meter): () => void {
+	const register = FinalizationRegistry.prototype.register;
+	FinalizationRegistry.prototype.register = function (
+		this: FinalizationRegistry<unknown>,
+		...args: Parameters<FinalizationRegistry<unknown>["register"]>
+	) {
+		if (meter.open) meter.registered += 1;
+		return register.apply(this, args);
+	};
+	return () => {
+		FinalizationRegistry.prototype.register = register;
+	};
+}
+
+function metered(æ: Haesh, meter: Meter): Haesh {
+	return ((value: ObjectValue | ArrayValue, previous?: unknown) => {
+		meter.open = true;
+		try {
+			return æ(value, previous);
+		} finally {
+			meter.open = false;
+		}
+	}) as Haesh;
+}
+
 function captureUncaught(errors: Array<string>): () => void {
 	const previous = process.listeners("uncaughtException");
 	process.removeAllListeners("uncaughtException");
@@ -948,6 +1029,8 @@ async function driver(
 	}
 	const errors: Array<string> = [];
 	const release = captureUncaught(errors);
+	const meter: Meter = { open: false, registered: 0 };
+	const unmeter = meterRegistry(meter);
 	try {
 		let instance: ReturnType<typeof createHaesh>;
 		let state: State | undefined;
@@ -969,7 +1052,7 @@ async function driver(
 		const [æ, destroy] = instance;
 		const collected: Array<number> = [];
 		const run: Run = {
-			æ,
+			æ: metered(æ, meter),
 			sortArrays: plan.sortArrays === true,
 			held: new Map(),
 			inputs: new Map(),
@@ -984,7 +1067,7 @@ async function driver(
 			const step = plan.steps[index];
 			switch (step.kind) {
 				case "hash":
-					hashStep(run, index, step);
+					hashStep(run, meter, index, step);
 					break;
 				case "invalid":
 					invalidStep(run, index, step);
@@ -1030,6 +1113,7 @@ async function driver(
 		if (drain && state !== undefined) observe("state", sizesOf(state));
 		observe("uncaught", { errors } satisfies ErrorsObservation);
 	} finally {
+		unmeter();
 		release();
 	}
 }
@@ -1046,6 +1130,7 @@ const CLEARED_BEFORE_CLEANUP = "dropped value gone before its cleanup ran";
 const INPUT_REPEATED = "same input instance passed again";
 const CANONICAL_CHILDREN = "fresh input with canonical children";
 const THREW_PART_WAY = "input that throws part way";
+const LONG_PAIR_ACROSS_GC = "held long string re-hashed after gc, another long string of its length hashed before it";
 
 const STATES = [
 	HELD_REHASHED,
@@ -1060,12 +1145,34 @@ const STATES = [
 	THREW_PART_WAY,
 ];
 
+function longStringsOf(data: Data): Array<string> {
+	if (typeof data === "string") return data.length >= 4096 ? [data] : [];
+	if (typeof data !== "object" || data === null) return [];
+	return Object.values(data).flatMap(longStringsOf);
+}
+
+function longPairAcrossGc(plan: Plan, hash: HashExpectation, peer: Peer): boolean {
+	const own = longStringsOf(hash.data);
+	return (
+		own.length > 0 &&
+		plan.steps.slice(peer.step + 1, hash.step).some((step) => step.kind === "gc" || step.kind === "collect") &&
+		plan.steps
+			.slice(0, peer.step)
+			.some(
+				(step) =>
+					step.kind === "hash" &&
+					longStringsOf(step.data).some((other) => !own.includes(other) && own.some((value) => value.length === other.length)),
+			)
+	);
+}
+
 function reached(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Array<string> {
 	const states = new Set<string>();
 	for (const hash of expected.hashes) {
 		if (hash.peers.some((peer) => peer.equal)) states.add(HELD_REHASHED);
 		if (hash.peers.some((peer) => !peer.equal)) states.add(DIFFERENT_HELD);
 		if (hash.nested.length > 0) states.add(NESTED);
+		if (hash.peers.some((peer) => peer.equal && longPairAcrossGc(plan, hash, peer))) states.add(LONG_PAIR_ACROSS_GC);
 	}
 	if (expected.rehashes.length > 0) states.add(OLD_REFERENCE_HASHED);
 	if (expected.repeats.length > 0) states.add(INPUT_REPEATED);
@@ -1273,10 +1380,33 @@ const CYCLE = constructed[6].name;
 const histories = {
 	arbitrary,
 	states: STATES,
+	measured: [LONG_PAIR_ACROSS_GC],
 	runs: ORACLE_RUNS,
 	fixedSeeds: [20261209],
 	constructed,
 	bases: 1,
+};
+
+const sameReferenceHistories = {
+	...histories,
+	states: [...STATES, LONG_PAIR_ACROSS_GC],
+	measured: [],
+	constructed: [
+		...constructed,
+		{
+			name: "record with a long string held across gc, a long string of its length that differs in one character hashed first",
+			enters: [HELD_REHASHED, DIFFERENT_HELD, LONG_PAIR_ACROSS_GC],
+			build: (generated: History): History => ({
+				sortArrays: generated.sortArrays,
+				freeze: generated.freeze,
+				pool: [
+					{ kind: "record", entries: [["a", LONG]] },
+					{ kind: "record", entries: [["a", LONG_PEER]] },
+				],
+				commands: [hashOf(0), hashOf(1), { kind: "gc" }, hashOf(1, 1)],
+			}),
+		},
+	],
 };
 
 // ---------------------------------------------------------------- checks
@@ -1536,7 +1666,7 @@ oracleProperty({
 		limits:
 			"Results from before the last destroy() are not compared. No functions, -0, prototype-named or symbol keys, or inputs mutated after hashing. gc is forced with gc() and short timeouts; a value the engine keeps alive is not collected.",
 	},
-	histories,
+	histories: sameReferenceHistories,
 	check: checkSameReference,
 	calibrations: [
 		{
@@ -1804,6 +1934,62 @@ oracleProperty({
 					observation.checkpoint === "state"
 						? { checkpoint: "state", value: { ...(observation.value as StateObservation), node_table: 1 } }
 						: observation,
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- registry calls
+
+const L13 = "no register call without a new node";
+
+function checkNoRegisterCall(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const observed = hashObservations(trace);
+	for (const hash of expected.hashes) {
+		const actual = observed.get(hash.step);
+		if (actual?.registered === undefined) continue;
+		const calls: Array<[string, number]> = [["æ(c)", actual.registered.again]];
+		if (hash.peers.some((peer) => peer.equal)) calls.push(["æ(d)", actual.registered.result]);
+		for (const owed of hash.nested) {
+			const nested = actual.nested?.find((entry) => entry.key === owed.key);
+			if (nested?.registered !== undefined) calls.push([`æ(d[${JSON.stringify(owed.key)}])`, nested.registered]);
+		}
+		const registering = calls.find(([, count]) => count !== 0);
+		if (registering !== undefined) {
+			return violation(
+				"hash",
+				`${registering[0]} at step ${hash.step} adds no node but made ${registering[1]} FinalizationRegistry register calls`,
+				L13,
+				{ actual: registering[1], expected: 0 },
+			);
+		}
+	}
+	return pass;
+}
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-no-register-call-without-new-node",
+	law: {
+		statement: "For every æ call that adds no node to the table, æ makes no FinalizationRegistry.prototype.register call.",
+		authority:
+			"README.md:12 (canonical values are held via WeakRef and dropped once nothing references them). Decision by Martin Adamko (GitHub attitude), 2026-12-13: a call that adds no node registers nothing.",
+		limits:
+			"Judged on the calls the model knows add no node: æ(c) right after c is returned, æ(d[k]) right after æ(d), and fresh data equal to a held result returned since the last destroy(). Calls that add nodes are not judged, nor how many register calls they make. Calls are counted by patching FinalizationRegistry.prototype.register inside the driver's æ calls only.",
+	},
+	histories,
+	check: checkNoRegisterCall,
+	calibrations: [
+		{
+			name: "æ(c) registers c again",
+			law: L13,
+			history: { constructed: CLEAN },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => hash.registered !== undefined,
+					(hash) => ({ ...hash, registered: { result: 0, again: 1 } }),
 				),
 		},
 	],
@@ -3428,6 +3614,371 @@ oracleProperty({
 					observation.checkpoint === "state"
 						? { checkpoint: "state", value: { ...(observation.value as StateObservation), leaf_key_Map: 1 } }
 						: observation,
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- hash spread
+
+type SpreadKind = "long strings" | "numbers" | "short strings";
+
+interface SpreadHistory {
+	kind: SpreadKind;
+	wrap: "record" | "tuple";
+	/** The instance seed: Math.random returns it, over 2³², while createHaesh runs. */
+	seed: number;
+	values: Array<string | number>;
+}
+
+const SPREAD = 64;
+const LONGEST_CHAIN = 2;
+
+const longString = fc.tuple(fc.string({ maxLength: 8 }), fc.nat(64)).map(
+	([head, extra]) => head + "z".repeat(4096 + extra - head.length),
+	(value) => {
+		if (typeof value !== "string" || value.length < 4096 || value.length > 4096 + 64) throw new Error("not a generated long string");
+		const head = value.slice(0, 8);
+		if (value.slice(8) !== "z".repeat(value.length - 8)) throw new Error("not a generated long string");
+		return [head, value.length - 4096];
+	},
+);
+
+function spreadOf(kind: SpreadKind, values: fc.Arbitrary<string | number>): fc.Arbitrary<SpreadHistory> {
+	return fc.record({
+		kind: fc.constant(kind),
+		wrap: fc.constantFrom("record" as const, "tuple" as const),
+		seed: fc.integer(),
+		values: fc.uniqueArray(values, { minLength: SPREAD, maxLength: SPREAD, comparator: "SameValueZero" }),
+	});
+}
+
+const spreadArbitrary: fc.Arbitrary<SpreadHistory> = fc.oneof(
+	spreadOf("long strings", longString),
+	spreadOf("numbers", fc.oneof(fc.integer(), fc.double())),
+	spreadOf("short strings", fc.string({ maxLength: 16 })),
+);
+
+interface SpreadObservation {
+	longestChain?: number;
+	error?: string;
+}
+
+function longestChain(state: State): number {
+	let longest = 0;
+	for (const head of state.node_table.values()) {
+		let length = 0;
+		for (let entry: TableEntry | undefined = head; entry !== undefined; entry = entry.next) length += 1;
+		longest = Math.max(longest, length);
+	}
+	return longest;
+}
+
+function spreadDriver(history: SpreadHistory, observe: (checkpoint: string, value: unknown) => void): void {
+	const random = Math.random;
+	let state: State | undefined;
+	try {
+		Math.random = () => (history.seed >>> 0) / 0x100000000;
+		const [æ] = createHaesh({
+			ref: (exposed) => {
+				state = exposed;
+			},
+		});
+		Math.random = random;
+		const held = history.values.map((value) => æ(history.wrap === "tuple" ? [value] : { a: value }));
+		observe("table", { longestChain: held.length === SPREAD && state !== undefined ? longestChain(state) : -1 } satisfies SpreadObservation);
+	} catch (error) {
+		observe("table", { error: messageOf(error) } satisfies SpreadObservation);
+	} finally {
+		Math.random = random;
+	}
+}
+
+const L14 = "hash spread";
+
+function checkSpread(history: SpreadHistory, trace: ReadonlyArray<Observation>, expected: number): Verdict {
+	const table = trace.find((observation) => observation.checkpoint === "table")?.value as SpreadObservation | undefined;
+	if (table?.longestChain === undefined || table.longestChain < 0 || table.longestChain > expected) {
+		return violation("table", `${SPREAD} held ${history.kind} that differ in one leaf share a node_table chain longer than ${expected}`, L14, {
+			actual: table,
+			expected: { longestChain: expected },
+		});
+	}
+	return pass;
+}
+
+const SPREAD_LONG = "64 long strings that differ in their first characters";
+
+oracleProperty({
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-hash-spread",
+	law: {
+		statement: `For every ${SPREAD} held values on one instance, chosen without knowledge of the instance seed, that differ in one leaf of one type (a string of at least 4,096 characters, a number, or a shorter string), the longest node_table chain that ref exposes is at most ${LONGEST_CHAIN}.`,
+		authority:
+			"README.md:14 (structural lookup uses a hash table of number hashes) and README.md:43-44 (ref exposes the internal state). Decision by Martin Adamko (GitHub attitude), 2026-12-13: values that differ in one leaf spread over the table. Decision by Martin Adamko (GitHub attitude), 2026-12-10: the seed is the guard; the random per-instance seed, not the hash, defends against hash flooding.",
+		limits: `The leaf sits in a record { a } or a tuple [v]; nested and mixed leaves are not generated. The seed is pinned per history through Math.random. The bound ${LONGEST_CHAIN} admits one shared 32-bit hash: an integer n and the double whose low word is n share a hash for some seeds. Values crafted from a known seed can make longer chains: three doubles built from hashNumber give a chain of 3.`,
+	},
+	histories: {
+		arbitrary: spreadArbitrary,
+		states: ["long strings", "numbers", "short strings"],
+		runs: ORACLE_RUNS,
+		fixedSeeds: [20261209],
+		bases: 1,
+		constructed: [
+			{
+				name: SPREAD_LONG,
+				enters: ["long strings"],
+				build: (generated: SpreadHistory): SpreadHistory => ({
+					...generated,
+					kind: "long strings",
+					values: Array.from({ length: SPREAD }, (_, index) => String(index) + "z".repeat(4096 - String(index).length)),
+				}),
+			},
+			{
+				name: "64 numbers a half apart",
+				enters: ["numbers"],
+				build: (generated: SpreadHistory): SpreadHistory => ({
+					...generated,
+					kind: "numbers",
+					values: Array.from({ length: SPREAD }, (_, index) => index + 0.5),
+				}),
+			},
+			{
+				name: "64 short strings of digits",
+				enters: ["short strings"],
+				build: (generated: SpreadHistory): SpreadHistory => ({
+					...generated,
+					kind: "short strings",
+					values: Array.from({ length: SPREAD }, (_, index) => String(index)),
+				}),
+			},
+		],
+	},
+	model: () => LONGEST_CHAIN,
+	reached: (history: SpreadHistory) => [history.kind],
+	driver: spreadDriver,
+	check: checkSpread,
+	calibrations: [
+		{
+			name: "every value lands in one chain",
+			law: L14,
+			history: { constructed: SPREAD_LONG },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "table" ? { checkpoint: "table", value: { longestChain: SPREAD } } : observation,
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- long-string reuse
+
+interface ReuseHashStep {
+	kind: "hash";
+	/** An index into the history's strings, taken modulo their count. */
+	string: number;
+	wrap: "record" | "tuple";
+	/** Whether the step passes an equal string built separately instead of the string itself. */
+	copy: boolean;
+}
+
+interface ReuseShortStep {
+	kind: "short";
+	text: string;
+}
+
+interface ReuseDestroyStep {
+	kind: "destroy";
+}
+
+type ReuseStep = ReuseHashStep | ReuseShortStep | ReuseDestroyStep;
+
+interface ReuseHistory {
+	strings: string[];
+	steps: ReuseStep[];
+}
+
+interface ReuseObservation {
+	step: number;
+	reads: number;
+}
+
+const REUSE_READS = 24;
+const REUSE_REPEAT = "long string hashed again";
+const REUSE_AFTER_DESTROY = "long string hashed again after destroy()";
+const REUSE_OTHER_BETWEEN = "another long string hashed between";
+const REUSE_COPY = "equal long string built separately hashed again";
+
+const reuseArbitrary: fc.Arbitrary<ReuseHistory> = fc.record({
+	strings: fc.uniqueArray(fc.oneof(longString, fc.constant(LONG), fc.constant(LONG_PEER)), { minLength: 1, maxLength: 3 }),
+	steps: fc.array(
+		fc.oneof(
+			{
+				arbitrary: fc.record({
+					kind: fc.constant("hash" as const),
+					string: fc.nat(2),
+					wrap: fc.constantFrom("record" as const, "tuple" as const),
+					copy: fc.boolean(),
+				}),
+				weight: 4,
+			},
+			{ arbitrary: fc.record({ kind: fc.constant("short" as const), text: fc.string({ maxLength: 16 }) }), weight: 1 },
+			{ arbitrary: fc.record({ kind: fc.constant("destroy" as const) }), weight: 1 },
+		),
+		{ minLength: 2, maxLength: 8 },
+	),
+});
+
+function reuseStringOf(history: ReuseHistory, step: ReuseHashStep): string {
+	return history.strings[step.string % history.strings.length];
+}
+
+function boundedSteps(history: ReuseHistory): number[] {
+	const bounded: number[] = [];
+	let previous: string | undefined;
+	history.steps.forEach((step, index) => {
+		if (step.kind === "destroy") previous = undefined;
+		if (step.kind !== "hash") return;
+		const value = reuseStringOf(history, step);
+		if (value === previous) bounded.push(index);
+		previous = value;
+	});
+	return bounded;
+}
+
+function reuseReached(history: ReuseHistory): string[] {
+	const reached = new Set<string>();
+	let previous: string | undefined;
+	let destroyed = false;
+	for (const step of history.steps) {
+		if (step.kind === "destroy") destroyed = true;
+		if (step.kind !== "hash") continue;
+		const value = reuseStringOf(history, step);
+		if (value === previous) reached.add(destroyed ? REUSE_AFTER_DESTROY : step.copy ? REUSE_COPY : REUSE_REPEAT);
+		else if (previous !== undefined) reached.add(REUSE_OTHER_BETWEEN);
+		previous = value;
+		destroyed = false;
+	}
+	return [...reached];
+}
+
+function reuseDriver(history: ReuseHistory, observe: (checkpoint: string, value: unknown) => void): void {
+	const charCodeAt = String.prototype.charCodeAt;
+	let counted: string | undefined;
+	let reads = 0;
+	try {
+		String.prototype.charCodeAt = function (this: string, index: number): number {
+			if (this === counted) reads += 1;
+			return charCodeAt.call(this, index);
+		};
+		const [æ, destroy] = createHaesh();
+		history.steps.forEach((step, index) => {
+			if (step.kind === "destroy") return destroy();
+			if (step.kind === "short") return void æ({ a: step.text });
+			counted = reuseStringOf(history, step);
+			const value = step.copy ? counted.slice(0, 1) + counted.slice(1) : counted;
+			reads = 0;
+			æ(step.wrap === "tuple" ? [value] : { a: value });
+			observe("reads", { step: index, reads } satisfies ReuseObservation);
+		});
+	} catch (error) {
+		observe("error", messageOf(error));
+	} finally {
+		String.prototype.charCodeAt = charCodeAt;
+	}
+}
+
+const L15 = "repeated long string reuses its hash";
+
+function checkReuse(history: ReuseHistory, trace: ReadonlyArray<Observation>, expected: number[]): Verdict {
+	for (const step of expected) {
+		const observed = trace.find(
+			(observation) => observation.checkpoint === "reads" && (observation.value as ReuseObservation).step === step,
+		)?.value as ReuseObservation | undefined;
+		if (observed === undefined || observed.reads > REUSE_READS) {
+			return violation("reads", `step ${step} hashes a string of ${reuseStringOf(history, history.steps[step] as ReuseHashStep).length} characters again and reads more than ${REUSE_READS} of them`, L15, {
+				actual: observed ?? trace.find((observation) => observation.checkpoint === "error")?.value,
+				expected: { step, reads: REUSE_READS },
+			});
+		}
+	}
+	return pass;
+}
+
+const REUSE_EXACT = "a string of exactly 4,096 characters hashed twice";
+
+oracleProperty({
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-long-string-reuse",
+	law: {
+		statement: `For every string s of at least 4,096 characters hashed in two hash steps, with no gc, collect or destroy() step and no other long string between them, the second hash step makes at most ${REUSE_READS} charCodeAt calls on s (it does not hash s again).`,
+		authority:
+			"README.md:148 (each instance can reuse up to 64 hashes of strings of at least 4,096 UTF-16 code units; the cache samples 24 characters and the length). Approved by Martin Adamko (GitHub attitude), 2026-12-13: a repeated long string reads at most 24 characters. The destroy() exclusion was decided by the architect on 2026-12-13 under Martin Adamko's written standing authority of that date to improve and update the oracles, on the basis of his decision that destroy() frees memory; the cache is cleared at src/index.ts:709.",
+		limits: `A call on s is a String.prototype.charCodeAt call on a string equal to s, counted while the driver patches it; a step may pass s itself or an equal string built separately. Each hash step holds s once, in a record { a } or a tuple [v], and drops its result. gc and collect steps are not generated: the histories run in one synchronous turn, where a WeakRef cannot clear.`,
+	},
+	histories: {
+		arbitrary: reuseArbitrary,
+		states: [REUSE_REPEAT, REUSE_AFTER_DESTROY, REUSE_OTHER_BETWEEN, REUSE_COPY],
+		runs: ORACLE_RUNS,
+		fixedSeeds: [20261209],
+		bases: 1,
+		constructed: [
+			{
+				name: REUSE_EXACT,
+				enters: [REUSE_REPEAT],
+				build: (): ReuseHistory => ({
+					strings: [LONG],
+					steps: [
+						{ kind: "hash", string: 0, wrap: "record", copy: false },
+						{ kind: "hash", string: 0, wrap: "tuple", copy: false },
+					],
+				}),
+			},
+			{
+				name: "a long string and an equal string built separately",
+				enters: [REUSE_COPY],
+				build: (): ReuseHistory => ({
+					strings: [LONG],
+					steps: [
+						{ kind: "hash", string: 0, wrap: "record", copy: false },
+						{ kind: "hash", string: 0, wrap: "tuple", copy: true },
+					],
+				}),
+			},
+			{
+				name: "a long string hashed again after destroy()",
+				enters: [REUSE_AFTER_DESTROY],
+				build: (): ReuseHistory => ({
+					strings: [LONG],
+					steps: [{ kind: "hash", string: 0, wrap: "record", copy: false }, { kind: "destroy" }, { kind: "hash", string: 0, wrap: "record", copy: false }],
+				}),
+			},
+			{
+				name: "two long strings of one tag hashed in turn",
+				enters: [REUSE_OTHER_BETWEEN, REUSE_REPEAT],
+				build: (): ReuseHistory => ({
+					strings: [LONG, LONG_PEER],
+					steps: [
+						{ kind: "hash", string: 0, wrap: "record", copy: false },
+						{ kind: "hash", string: 1, wrap: "record", copy: false },
+						{ kind: "hash", string: 1, wrap: "tuple", copy: false },
+					],
+				}),
+			},
+		],
+	},
+	model: boundedSteps,
+	reached: reuseReached,
+	driver: reuseDriver,
+	check: checkReuse,
+	calibrations: [
+		{
+			name: "the second step reads the whole string",
+			law: L15,
+			history: { constructed: REUSE_EXACT },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "reads" ? { checkpoint: "reads", value: { ...(observation.value as ReuseObservation), reads: 4096 } } : observation,
 				),
 		},
 	],
