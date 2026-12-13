@@ -587,7 +587,7 @@ export function createHaesh<Leaf extends object = Function>(
 		for (let i = 0; i < length; i++) {
 			const before = previous[i];
 			const child = canonicalWith(value[i], before);
-			if (child !== before) changed = true;
+			if (!sameValueZero(child, before)) changed = true;
 			valueStack[stackTop++] = child;
 		}
 		if (!changed) {
@@ -611,7 +611,7 @@ export function createHaesh<Leaf extends object = Function>(
 			if (HAS_OWN.call(previous, key)) {
 				const before = previous[key];
 				const child = canonicalWith(value[key], before);
-				if (child !== before) changed = true;
+				if (!sameValueZero(child, before)) changed = true;
 				valueStack[stackTop++] = child;
 			} else {
 				changed = true;
