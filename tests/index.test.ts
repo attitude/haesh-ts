@@ -57,6 +57,23 @@ test("arrays are ordered tuples", () => {
 	expect(æ([3, 2, 1])).toEqual([3, 2, 1]);
 });
 
+test("mixed arrays preserve order and read each getter once", () => {
+	const [æ] = createHaesh();
+	let reads = 0;
+	const input = [0, -0, NaN, 1.5, { id: 2 }, 3];
+	Object.defineProperty(input, 4, {
+		get() {
+			reads++;
+			return { id: reads + 1 };
+		},
+	});
+	const result = æ(input);
+	expect(reads).toBe(1);
+	expect(result).toBe(æ([0, 0, NaN, 1.5, { id: 2 }, 3]));
+	expect(result[4]).toBe(æ({ id: 2 }));
+	expect(result).not.toBe(æ([0, 0, NaN, 1.5, 3, { id: 2 }]));
+});
+
 test("sortArrays opt-in: unordered multiset", () => {
 	const [æ] = createHaesh({ sortArrays: true });
 	expect(æ([1, 2, 3])).toBe(æ([3, 2, 1]));
