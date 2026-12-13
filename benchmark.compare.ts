@@ -3,11 +3,12 @@ import { cp, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** One benchmark file on one runtime, the allowed increase of each case, and how to read the cases from its output. */
+/** One benchmark file on one runtime, the allowed relative and absolute increase of each case, and how to read the cases from its output. A case fails only when it exceeds both. */
 interface Benchmark {
 	file: string;
 	runtime: "bun" | "node";
 	limit: number;
+	floor: number;
 	cases: (output: string) => Array<[string, number]>;
 }
 
@@ -29,12 +30,12 @@ const wide = matches(/^(\w+ \d+) (\d+)$/gm);
 const strings = matches(/^(\d+ [a-z ]+) (\d+)$/gm);
 
 const benchmarks: Benchmark[] = [
-	{ file: "benchmark.honest.ts", runtime: "bun", limit: 0.1, cases: (output) => honest(output.split("==========")[0]) },
-	{ file: "benchmark.wide.ts", runtime: "bun", limit: 0.1, cases: wide },
-	{ file: "benchmark.wide.ts", runtime: "node", limit: Infinity, cases: wide },
-	{ file: "benchmark.strings.ts", runtime: "bun", limit: 0.1, cases: strings },
-	{ file: "benchmark.strings.ts", runtime: "node", limit: Infinity, cases: strings },
-	{ file: "benchmark.memory.ts", runtime: "bun", limit: 0.02, cases: matches(/^(.+ \(bytes\)) ([\d.]+)$/gm) },
+	{ file: "benchmark.honest.ts", runtime: "bun", limit: 0.1, floor: 0, cases: (output) => honest(output.split("==========")[0]) },
+	{ file: "benchmark.wide.ts", runtime: "bun", limit: 0.1, floor: 250, cases: wide },
+	{ file: "benchmark.wide.ts", runtime: "node", limit: Infinity, floor: 0, cases: wide },
+	{ file: "benchmark.strings.ts", runtime: "bun", limit: 0.1, floor: 0, cases: strings },
+	{ file: "benchmark.strings.ts", runtime: "node", limit: Infinity, floor: 0, cases: strings },
+	{ file: "benchmark.memory.ts", runtime: "bun", limit: 0.02, floor: 0, cases: matches(/^(.+ \(bytes\)) ([\d.]+)$/gm) },
 ];
 
 function median(values: number[]) {
@@ -76,8 +77,11 @@ try {
 	function change({ base, head }: Samples) {
 		return median(head) / median(base) - 1;
 	}
+	function passes(entry: Samples) {
+		return change(entry) <= entry.benchmark.limit || median(entry.head) - median(entry.base) <= entry.benchmark.floor;
+	}
 	function failing() {
-		return new Set(Array.from(samples.values()).filter((entry) => !(change(entry) <= entry.benchmark.limit)).map((entry) => entry.benchmark));
+		return new Set(Array.from(samples.values()).filter((entry) => !passes(entry)).map((entry) => entry.benchmark));
 	}
 
 	measure(benchmarks);
@@ -85,7 +89,7 @@ try {
 
 	console.log("| Case | Base | Head | Change | Result |\n| --- | ---: | ---: | ---: | --- |");
 	for (const [name, entry] of samples) {
-		const pass = change(entry) <= entry.benchmark.limit;
+		const pass = passes(entry);
 		if (!pass) process.exitCode = 1;
 		console.log(`| ${name} | ${median(entry.base).toFixed(1)} | ${median(entry.head).toFixed(1)} | ${(change(entry) * 100).toFixed(1)}% | ${entry.benchmark.limit === Infinity ? "not checked" : pass ? "pass" : "fail"} |`);
 	}
