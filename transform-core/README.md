@@ -7,7 +7,6 @@ Parser-neutral decision rules for the [haesh](../README.md) compiler plugins. Th
 | `isComponentName(name)` | The name starts with an uppercase letter |
 | `isOptedOut(directives)` | The directives include `"use no haesh"` |
 | `isPrimitiveLiteral(kind)` | The literal kind is a primitive, so it needs no canonicalization |
-| `isCanonHelperCall(callee)` | The callee is `__haeshCanon`, so the value needs no second wrap |
 | `isDepsHookCall(callee)` | The callee is `useX` or `React.useX` for a hook that takes a dependency array |
 | `NO_HAESH_DIRECTIVE`, `CANON_HELPER` | The directive text and the helper name |
 
