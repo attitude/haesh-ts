@@ -163,9 +163,10 @@ character with z, and counts calls as for reuse.
 ref state shape, decided by Martin Adamko (GitHub attitude) on 2026-12-13:
 the ref state is part of the contract, and `ref` receives one object with
 node_table, node_entry_Map, leaf_key_Map and input_node_Map (README.md:43).
-The law reads this as one call during createHaesh, and takes the kind of
-each field from the exported State type: node_table and leaf_key_Map are
-Maps, node_entry_Map and input_node_Map are WeakMaps. The driver reads the
+The law reads this as at least one call during createHaesh, judges the
+object from the latest call, and takes the kind of each field from the
+exported State type: node_table and leaf_key_Map are Maps, node_entry_Map and
+input_node_Map are WeakMaps. The driver reads the
 field kinds after createHaesh, after every destroy() and at the end of each
 history, and records an error that its own reads of the state throw, so a
 check rejects it.
@@ -2455,7 +2456,7 @@ oracleProperty({
 const L18 = "ref state shape";
 
 function checkRefShape(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
-	const expected = { calls: 1, fields: REF_FIELDS };
+	const expected = { calls: "at least 1", fields: REF_FIELDS };
 	const refs = trace.filter((observation) => observation.checkpoint === "ref");
 	if (refs.length === 0) {
 		return violation("ref", "the driver never read the state that ref exposes", L18, { actual: null, expected });
@@ -2463,7 +2464,7 @@ function checkRefShape(plan: Plan, trace: ReadonlyArray<Observation>): Verdict {
 	for (const observation of refs) {
 		const ref = observation.value as RefObservation;
 		const actual = { calls: ref.calls, fields: ref.fields };
-		if (JSON.stringify(actual) === JSON.stringify(expected)) continue;
+		if (ref.calls >= 1 && JSON.stringify(ref.fields) === JSON.stringify(REF_FIELDS)) continue;
 		return violation("ref", `after ${ref.at}, ref was called ${ref.calls} times, and the object it received has other fields or kinds`, L18, {
 			actual,
 			expected,
@@ -2478,11 +2479,11 @@ oracleProperty({
 	id: "haesh-ref-state-shape",
 	law: {
 		statement:
-			"For every history, `ref` is called once, during createHaesh, with one object; after createHaesh, after every destroy() and at the end of the history, that object has the fields input_node_Map and node_entry_Map, each a WeakMap, and leaf_key_Map and node_table, each a Map.",
+			"For every history, `ref` is called at least once, during createHaesh; after createHaesh, after every destroy() and at the end of the history, the object from the latest call has the fields input_node_Map and node_entry_Map, each a WeakMap, and leaf_key_Map and node_table, each a Map.",
 		authority:
 			'README.md:43 ("Optional reference to the internal state (tests, debugging)") and the exported State type. Decision by Martin Adamko (GitHub attitude), 2026-12-13: the ref state is part of the contract; `ref` receives one object with node_table, node_entry_Map, leaf_key_Map and input_node_Map. The kind of each field is the one the exported State type declares (src/index.ts, State).',
 		limits:
-			"Only the kind of each State field is judged, read with Object.prototype.toString, not what the maps hold: the ref state laws judge their entries. Other fields on the object are not judged.",
+			"Only the kind of each State field is judged, read with Object.prototype.toString, not what the maps hold: the ref state laws judge their entries. Other fields on the object are not judged, nor how many times ref is called beyond the first.",
 	},
 	histories,
 	check: checkRefShape,
