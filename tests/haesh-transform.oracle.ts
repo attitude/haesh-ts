@@ -40,9 +40,9 @@ The generator (tests/jsx-module.arbitrary.ts) builds a small module from a
 fixed grammar: components in every top-level form the plugin handles or must
 skip, JSX with literal, identifier, object and array attribute values, `key`,
 `ref`, spread and valueless attributes, hook calls with dependency arrays
-that mix primitives, identifiers, literals, holes and spread, the directive
+that mix primitives, bigint, identifiers, literals, a `getHook()` call, holes and spread, the directive
 as file directive and as function directive, an existing runtime import
-in five shapes, module-level uses of a component name (a reference before a
+in six shapes, module-level uses of a component name (a reference before a
 hoisted declaration, a `displayName` assignment and a JSX element after any
 declaration, a reassignment after a hoisted declaration), and each option set, omitted or not. Every module also has
 `let Empty;`, `export class Klass {}`, a `useMemo()` call without
@@ -372,9 +372,32 @@ const constructed = [
 			ALL_ON,
 		),
 	},
+	{
+		name: "useMemo over every dependency kind, canonicalizeHookDeps",
+		enters: [DEP_SITE],
+		build: built(
+			oneComponent(
+				"none",
+				block(host(attrsOf([])), {
+					hooks: [hookOf("useMemo", [lit("x"), lit(true), lit(null), { kind: "bigint" }]), hookOf("useMemo", [{ kind: "call" }, lit(0), ident("p_local")])],
+				}),
+			),
+			{ ...ALL_OFF, canonicalizeHookDeps: true },
+		),
+	},
+	{
+		name: "existing import { __haeshCanon, __haeshMemo }, memo and canonicalizeJsxProps",
+		enters: [MEMO_SITE, PROP_SITE, EXISTING_IMPORT],
+		build: built(oneComponent("canonMemo", OBJECT_PROP), MEMO_AND_CANON),
+	},
+	{
+		name: "existing import Runtime, memo and canonicalizeJsxProps",
+		enters: [MEMO_SITE, PROP_SITE],
+		build: built(oneComponent("default", OBJECT_PROP), MEMO_AND_CANON),
+	},
 ];
 
-const EVERY_FORM = constructed[0].name;
+const EVERY_FORM =constructed[0].name;
 const UNDER_FILE_DIRECTIVE = constructed[1].name;
 const OPTIONS_OFF = constructed[2].name;
 const EXISTING_CANON = constructed[4].name;
@@ -423,6 +446,7 @@ const EXISTING_HELPERS: Record<RuntimeImport, Array<string>> = {
 	canonAlias: ["__haeshCanon as canonAlias"],
 	typeOnly: [],
 	namespace: [],
+	default: [],
 };
 
 function optsOut(directive: Directive): boolean {
@@ -466,7 +490,7 @@ function model(plan: Plan): Expected {
 			if (off || !enabled || !options.canonicalizeHookDeps || !DEP_HOOKS.has(entry.callee) || entry.deps === null) continue;
 			if (entry.deps.some((element) => element.kind === "spread")) continue;
 			entry.deps.forEach((element, index) => {
-				if (element.kind !== "literal" && element.kind !== "hole") deps.push(`h${entry.id}[${index}]`);
+				if (element.kind !== "literal" && element.kind !== "bigint" && element.kind !== "hole") deps.push(`h${entry.id}[${index}]`);
 			});
 		}
 	};
