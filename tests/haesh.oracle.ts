@@ -18,6 +18,7 @@ const old = æ({ a: 1 }); destroy()
 æ([v]) for 64 held different numbers v chosen without the seed // → no node_table chain longer than 2
 æ(c) // → no FinalizationRegistry register call when the call adds no node
 æ({ a: s }) twice for a string s of 4,096 characters // → the second call makes at most 24 charCodeAt calls on s
+æ({ a: s }), æ({ a: t }) in turn for 1,000 pairs that differ in one sampled character // → at most 5% of pairs make more than 24 calls after two steps
 ```
 
 Why can a held value lose its identity after a cleanup?
@@ -130,7 +131,19 @@ the architect on 2026-12-13 under Martin Adamko's written standing authority
 of that date to improve and update the oracles, on the basis of his decision
 that destroy() frees memory; the cache is cleared at src/index.ts:709. The
 driver counts String.prototype.charCodeAt calls on strings equal to s, also
-when s is built again as a separate string.
+when s is built again as a separate string. Slot sharing, decided by the
+architect on 2026-12-13 under the same authority at Martin Adamko's request of
+that date to acknowledge it and guard against a regression: for every 1,000
+generated pairs of strings of at least 4,096 characters, each pair of one
+length and differing in exactly one sampled character, hashed in turn under
+the same conditions, at most 5 percent of the pairs make more than 24
+charCodeAt calls in a hash step after the first two (README.md:148: the first
+8, the last 8 and the 8 middle characters are sampled, and about 1 pair in 64
+shares a slot). Two strings in one slot push each other out, so every step
+hashes the whole string; a cache that ignores a block of sampled characters
+puts every pair that differs there in one slot, about 1 pair in 3. Its
+histories are seeds: the driver derives the pairs, fills every unsampled
+character with z, and counts calls as for reuse.
 
 The model keys each datum by a tagged structural string, so undefined and a
 missing key differ, and 1, "1", 1n and true differ; an omitted sortArrays is
@@ -168,10 +181,9 @@ so a value that the engine keeps alive is not collected in that history;
 production keeps its last result alive until the next æ call. The reach
 counts show how often collection happened. The reach of the held long string
 re-hashed after gc records that a gc step ran, not that the WeakRef string
-hash cache was cleared. Which characters the long-string cache samples is not
-yet covered: two long strings of one length that differ in a sampled
-character share a cache slot in about 1 pair in 64 without any defect, so a
-bound on their alternating hash steps would have to restate the slot function.
+hash cache was cleared. Slot sharing is bounded only as a share: which pairs
+share a slot is not predicted, because that would restate the slot function,
+so a defect that adds sharing for fewer than about 3 pairs in 100 passes.
 */
 import fc from "fast-check";
 import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
@@ -3979,6 +3991,143 @@ oracleProperty({
 			corrupt: (trace) =>
 				trace.map((observation) =>
 					observation.checkpoint === "reads" ? { checkpoint: "reads", value: { ...(observation.value as ReuseObservation), reads: 4096 } } : observation,
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- long-string slot sharing
+
+interface SlotShareHistory {
+	/** Seeds the generator that slotSharePairs derives the pairs from, so a failing history replays and shrinks as one number. */
+	seed: number;
+}
+
+interface SlotSharePair {
+	length: number;
+	/** The sampled characters as UTF-16 code units: the first 8, the 8 middle ones, then the last 8 (README.md:148). */
+	sampled: number[];
+	/** The index into sampled of the one character that the second string of the pair changes. */
+	position: number;
+	replacement: number;
+}
+
+const SLOT_SHARE_PAIRS = 1000;
+const SLOT_SHARE_PERCENT = 5;
+const SLOT_SHARE_FIRST = "pair differs in one of the first 8 characters";
+const SLOT_SHARE_MIDDLE = "pair differs in one of the 8 middle characters";
+const SLOT_SHARE_LAST = "pair differs in one of the last 8 characters";
+const SLOT_SHARE_BLOCKS = [SLOT_SHARE_FIRST, SLOT_SHARE_MIDDLE, SLOT_SHARE_LAST];
+
+const slotShareArbitrary: fc.Arbitrary<SlotShareHistory> = fc.record({ seed: fc.nat() });
+
+function slotSharePairs(seed: number): SlotSharePair[] {
+	let state = seed >>> 0;
+	const next = (bound: number): number => {
+		state = (state + 0x6d2b79f5) >>> 0;
+		let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+		mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+		return ((mixed ^ (mixed >>> 14)) >>> 0) % bound;
+	};
+	return Array.from({ length: SLOT_SHARE_PAIRS }, () => {
+		const length = 4096 + next(64);
+		const sampled = Array.from({ length: 24 }, () => next(0x10000));
+		const position = next(24);
+		return { length, sampled, position, replacement: (sampled[position] + 1 + next(0xffff)) & 0xffff };
+	});
+}
+
+function slotShareString(length: number, sampled: number[]): string {
+	const middle = Math.floor(length / 2) - 4;
+	const block = (from: number): string => String.fromCharCode(...sampled.slice(from, from + 8));
+	return block(0) + "z".repeat(middle - 8) + block(8) + "z".repeat(length - 16 - middle) + block(16);
+}
+
+function slotShareReached(history: SlotShareHistory): string[] {
+	return [...new Set(slotSharePairs(history.seed).map((pair) => SLOT_SHARE_BLOCKS[Math.floor(pair.position / 8)]))];
+}
+
+function slotShareDriver(history: SlotShareHistory, observe: (checkpoint: string, value: unknown) => void): void {
+	const charCodeAt = String.prototype.charCodeAt;
+	let counted: string | undefined;
+	let reads = 0;
+	try {
+		String.prototype.charCodeAt = function (this: string, index: number): number {
+			if (this === counted) reads += 1;
+			return charCodeAt.call(this, index);
+		};
+		const [æ] = createHaesh();
+		const over: number[] = [];
+		slotSharePairs(history.seed).forEach((pair, index) => {
+			const changed = pair.sampled.map((code, at) => (at === pair.position ? pair.replacement : code));
+			const strings = [slotShareString(pair.length, pair.sampled), slotShareString(pair.length, changed)];
+			let most = 0;
+			for (let step = 0; step < 4; step++) {
+				counted = strings[step % 2];
+				reads = 0;
+				æ({ a: counted });
+				if (step >= 2) most = Math.max(most, reads);
+			}
+			if (most > REUSE_READS) over.push(index);
+		});
+		observe("pairs", over);
+	} catch (error) {
+		observe("error", messageOf(error));
+	} finally {
+		String.prototype.charCodeAt = charCodeAt;
+	}
+}
+
+const L16 = "long strings rarely share a cache slot";
+
+function checkSlotShare(history: SlotShareHistory, trace: ReadonlyArray<Observation>, allowed: number): Verdict {
+	const over = trace.find((observation) => observation.checkpoint === "pairs")?.value as number[] | undefined;
+	if (over === undefined || over.length > allowed) {
+		return violation("pairs", `${over?.length ?? "no count of"} of ${SLOT_SHARE_PAIRS} pairs from seed ${history.seed} hash a whole string again after the first two steps, more than ${allowed}`, L16, {
+			actual: over ?? trace.find((observation) => observation.checkpoint === "error")?.value,
+			expected: { atMost: allowed },
+		});
+	}
+	return pass;
+}
+
+const SLOT_SHARE_SEEDED = "1,000 pairs from one seed";
+
+oracleProperty({
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-long-string-slot-share",
+	law: {
+		statement: `For every ${SLOT_SHARE_PAIRS} generated pairs of strings of at least 4,096 characters, each pair of one length and differing in exactly one sampled character, hashed in turn with no gc, collect or destroy() step and no other long string between them, at most ${SLOT_SHARE_PERCENT} percent of the pairs make more than ${REUSE_READS} charCodeAt calls in a hash step after the first two.`,
+		authority:
+			"README.md:148 (the cache samples the first 8, the last 8 and the 8 middle characters, from index floor(length / 2) - 4, and the length; about 1 pair in 64 of strings that differ in one sampled character share a cache slot). Requested by Martin Adamko (GitHub attitude), 2026-12-13: acknowledge that such pairs share a slot and guard against a regression. The law and its bound were decided by the architect on 2026-12-13 under Martin Adamko's written standing authority of that date to improve and update the oracles.",
+		limits: `A pair whose strings share a slot is not predicted: that would restate the slot function. The bound passes the accepted sharing (1.6% of pairs measured on 50,000 pairs), and a defect that adds sharing for fewer than about 3 pairs in 100. Each history derives its pairs from one seed: lengths 4,096 to 4,159, sampled characters uniform over UTF-16 code units, lone surrogates included, and every other character z. Each step holds the string in a record { a } and drops its result; a call on s is counted as for long-string reuse.`,
+	},
+	histories: {
+		arbitrary: slotShareArbitrary,
+		states: SLOT_SHARE_BLOCKS,
+		runs: oracleRuns(4),
+		fixedSeeds: [20261209],
+		bases: 1,
+		constructed: [
+			{
+				name: SLOT_SHARE_SEEDED,
+				enters: SLOT_SHARE_BLOCKS,
+				build: (): SlotShareHistory => ({ seed: 20261213 }),
+			},
+		],
+	},
+	model: () => Math.floor((SLOT_SHARE_PAIRS * SLOT_SHARE_PERCENT) / 100),
+	reached: slotShareReached,
+	driver: slotShareDriver,
+	check: checkSlotShare,
+	calibrations: [
+		{
+			name: "every pair hashes a whole string again",
+			law: L16,
+			history: { constructed: SLOT_SHARE_SEEDED },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "pairs" ? { checkpoint: "pairs", value: Array.from({ length: SLOT_SHARE_PAIRS }, (_, index) => index) } : observation,
 				),
 		},
 	],
