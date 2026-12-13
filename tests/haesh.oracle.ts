@@ -19,6 +19,8 @@ const old = æ({ a: 1 }); destroy()
 æ(c) // → no FinalizationRegistry register call when the call adds no node
 æ({ a: s }) twice for a string s of 4,096 characters // → the second call makes at most 24 charCodeAt calls on s
 æ({ a: s }), æ({ a: t }) in turn for 1,000 pairs that differ in one sampled character // → at most 5% of pairs make more than 24 calls after two steps
+æ(v, p) === æ(v) // → true for every p: a held result, a part of one, a plain object, a result of another instance or from before destroy()
+æ({ a: { b: s }, c: 2 }, æ({ a: { b: s }, c: 1 })).a // → the a of previous, with no charCodeAt call on s
 ```
 
 Why can a held value lose its identity after a cleanup?
@@ -145,6 +147,19 @@ hashes the whole string; a cache that ignores a block of sampled characters
 puts every pair that differs there in one slot, about 1 pair in 3. Its
 histories are seeds: the driver derives the pairs, fills every unsampled
 character with z, and counts calls as for reuse.
+Previous hint, approved as a law by Martin Adamko (GitHub attitude) on
+2026-12-13: for every hash of data v with a previous p, æ(v, p) === æ(v), and
+a p that is not a canonical result of the instance (a plain object, a result
+of another instance, a result from before destroy()) is ignored
+(README.md:81-82). When p is one, æ "returns each equal object or array from
+`previous` without a new hash" and hashes a changed part and its direct
+values again (README.md:80): the result is p when v equals p, each record or
+tuple of v equal to the one of p at its key is that one, and æ makes no
+charCodeAt call on a string that sits only in parts equal to p at the same
+position. Hash steps pass p as a held result, a part of one, a held result
+from before destroy(), a result of a second instance for equal data, or a
+plain copy of the data; the driver counts charCodeAt calls per string inside
+that call only, and calls æ(v′) without p right after.
 
 The model keys each datum by a tagged structural string, so undefined and a
 missing key differ, and 1, "1", 1n and true differ; an omitted sortArrays is
@@ -185,6 +200,9 @@ re-hashed after gc records that a gc step ran, not that the WeakRef string
 hash cache was cleared. Slot sharing is bounded only as a share: which pairs
 share a slot is not predicted, because that would restate the slot function,
 so a defect that adds sharing for fewer than about 3 pairs in 100 passes.
+The work that previous saves is judged on strings, and with sortArrays off
+only: æ pairs tuple items with previous by position, so under sortArrays a
+reordered tuple equal to previous is hashed again.
 */
 import fc from "fast-check";
 import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
@@ -213,12 +231,22 @@ interface TupleShape {
 type Shape = Leaf | RecordShape | TupleShape;
 type TopShape = RecordShape | TupleShape;
 
+/**
+ * The `previous` argument of a hash (README.md:78-82): none, a held result of
+ * this epoch, a part of one, a held result from before the last destroy(), a
+ * result of another instance, or a plain copy of the data.
+ */
+type HintKind = "none" | "held" | "subtree" | "destroyed" | "other" | "plain";
+
 interface HashCommand {
 	kind: "hash";
 	item: number;
 	order: number;
 	/** Build the input around canonical children, the typical re-render (README.md:91). */
 	shallow: boolean;
+	hint: HintKind;
+	/** Picks the held result that `hint` passes. */
+	source: number;
 }
 
 interface DropCommand {
@@ -359,6 +387,8 @@ const command: fc.Arbitrary<Command> = fc.oneof(
 			item: fc.nat(3),
 			order: fc.nat(2),
 			shallow: fc.boolean(),
+			hint: fc.constantFrom<HintKind>("none", "held", "subtree", "destroyed", "other", "plain"),
+			source: slot,
 		}),
 		weight: 5,
 	},
@@ -398,11 +428,32 @@ interface DataRecord {
 }
 type DataTuple = Array<Data>;
 
+/** No previous, a result of another instance, or a plain copy of the data. */
+interface OwnHint {
+	kind: "none" | "other" | "plain";
+}
+
+/** The held result of hash step `target`: of this epoch for held, from before the last destroy() for destroyed. */
+interface HeldHint {
+	kind: "held" | "destroyed";
+	target: number;
+}
+
+/** The value at `key` of the held result of hash step `target`. */
+interface SubtreeHint {
+	kind: "subtree";
+	target: number;
+	key: string;
+}
+
+type Hint = OwnHint | HeldHint | SubtreeHint;
+
 interface HashStep {
 	kind: "hash";
 	data: DataRecord | DataTuple;
 	order: number;
 	shallow: boolean;
+	hint: Hint;
 }
 
 interface DropStep {
@@ -437,6 +488,10 @@ interface Plan {
 	steps: Array<Step>;
 }
 
+function isObject(value: unknown): value is DataRecord | DataTuple {
+	return typeof value === "object" && value !== null;
+}
+
 function dataOf(shape: Shape): Data {
 	if (typeof shape !== "object" || shape === null) return shape;
 	if (shape.kind === "tuple") return shape.items.map(dataOf);
@@ -451,7 +506,9 @@ function dataOf(shape: Shape): Data {
 // the results still held (and is skipped when none is), a rehash picks one of
 // the held results from before the last destroy() (and is skipped when none
 // is), a repeat picks any held result, and a repeated key keeps its first
-// value. A cycle hashes its item and drops the result, then hashes and drops
+// value. A hint passes a held result of this epoch, a part of one at its first
+// nested key, or a held result from before the last destroy(), picked by
+// source, and is skipped when there is none. A cycle hashes its item and drops the result, then hashes and drops
 // the empty tuple, so production's last output is no longer that result, and
 // only then destroys, collects and hashes equal data. The plan ends by hashing
 // fresh copies of every result held since the last destroy(), so each held
@@ -461,18 +518,41 @@ function resolve(history: History): Plan {
 	const held: Array<{ step: number; data: DataRecord | DataTuple; order: number; epoch: number }> = [];
 	let epoch = 0;
 	const itemOf = (item: number) => dataOf(history.pool[item % history.pool.length]) as DataRecord | DataTuple;
-	const hash = (data: DataRecord | DataTuple, order: number, shallow: boolean) => {
+	const hintOf = (kind: HintKind, source: number): Hint => {
+		const current = held.filter((result) => result.epoch === epoch);
+		switch (kind) {
+			case "none":
+			case "other":
+			case "plain":
+				return { kind };
+			case "held":
+			case "destroyed": {
+				const picked = kind === "held" ? current : held.filter((result) => result.epoch < epoch);
+				if (picked.length === 0) return { kind: "none" };
+				return { kind, target: picked[source % picked.length].step };
+			}
+			case "subtree": {
+				const parents = current.flatMap(({ step, data }) => {
+					const key = Object.keys(data).find((name) => isObject((data as Record<string, Data>)[name]));
+					return key === undefined ? [] : [{ target: step, key }];
+				});
+				if (parents.length === 0) return { kind: "none" };
+				return { kind, ...parents[source % parents.length] };
+			}
+		}
+	};
+	const hash = (data: DataRecord | DataTuple, order: number, shallow: boolean, hint: Hint) => {
 		held.push({ step: steps.length, data, order, epoch });
-		steps.push({ kind: "hash", data, order, shallow });
+		steps.push({ kind: "hash", data, order, shallow, hint });
 	};
 	const hashAndDrop = (data: DataRecord | DataTuple) => {
-		steps.push({ kind: "hash", data, order: 0, shallow: false });
+		steps.push({ kind: "hash", data, order: 0, shallow: false, hint: { kind: "none" } });
 		steps.push({ kind: "drop", target: steps.length - 1 });
 	};
 	for (const entry of history.commands) {
 		switch (entry.kind) {
 			case "hash":
-				hash(itemOf(entry.item), entry.order, entry.shallow);
+				hash(itemOf(entry.item), entry.order, entry.shallow, hintOf(entry.hint, entry.source));
 				break;
 			case "invalid":
 				steps.push({ kind: "invalid", data: itemOf(entry.item), nested: entry.nested });
@@ -510,15 +590,15 @@ function resolve(history: History): Plan {
 					steps.push({ kind: "destroy" });
 				}
 				if (entry.collect) steps.push({ kind: "collect" });
-				hash(data, 1, false);
+				hash(data, 1, false, { kind: "none" });
 				steps.push({ kind: "gc" });
-				hash(data, 2, false);
+				hash(data, 2, false, { kind: "none" });
 				break;
 			}
 		}
 	}
 	for (const { data, order } of held.filter((result) => result.epoch === epoch)) {
-		steps.push({ kind: "hash", data, order: order + 1, shallow: false });
+		steps.push({ kind: "hash", data, order: order + 1, shallow: false, hint: { kind: "none" } });
 	}
 	return { sortArrays: history.sortArrays, freeze: history.freeze, steps };
 }
@@ -568,13 +648,91 @@ interface RepeatExpectation {
 	data: DataRecord | DataTuple;
 }
 
+interface HintExpectation {
+	step: number;
+	kind: HintKind;
+	/** The hash step whose held result, or a part of it, is previous; undefined when previous is not a canonical result of this instance. */
+	target: number | undefined;
+	/** previous equals the data, so æ returns previous. */
+	whole: boolean;
+	/** Keys whose nested record or tuple equals the one of previous at that key, so the result holds that one. */
+	parts: Array<string>;
+	/** Strings that sit only inside parts equal to previous at the same position: the hinted call makes no charCodeAt call on them. */
+	untouched: Array<string>;
+}
+
 interface Expected {
 	sortArrays: boolean;
 	hashes: Array<HashExpectation>;
+	/** Hash steps that pass previous. */
+	hints: Array<HintExpectation>;
 	/** Steps that pass a result from before the last destroy() to æ. */
 	rehashes: Array<number>;
 	/** Steps that pass an input instance to æ again; the result equals its data. */
 	repeats: Array<RepeatExpectation>;
+}
+
+function stringsOf(value: Data): Array<string> {
+	if (typeof value === "string") return [value];
+	if (!isObject(value)) return [];
+	const keys = Array.isArray(value) ? [] : Object.keys(value);
+	return [...keys, ...Object.values(value).flatMap(stringsOf)];
+}
+
+function sameKind(value: Data, previous: Data | undefined): previous is DataRecord | DataTuple {
+	return isObject(value) && isObject(previous) && Array.isArray(value) === Array.isArray(previous);
+}
+
+function rehashable(value: Data, previous: Data | undefined): Array<string> {
+	if (!isObject(value)) return [];
+	if (!sameKind(value, previous)) return stringsOf(value);
+	if (structuralKey(value, false) === structuralKey(previous, false)) return [];
+	const keys = Array.isArray(value) ? [] : Object.keys(value);
+	const before = previous as Record<string, Data>;
+	return [
+		...keys,
+		...Object.entries(value).flatMap(([name, child]) =>
+			typeof child === "string" ? [child] : rehashable(child, Object.hasOwn(before, name) ? before[name] : undefined),
+		),
+	];
+}
+
+function previousData(plan: Plan, hint: Hint, sortArrays: boolean): Data | undefined {
+	switch (hint.kind) {
+		case "held":
+			return (plan.steps[hint.target] as HashStep).data;
+		case "subtree": {
+			const parent = (plan.steps[hint.target] as HashStep).data;
+			return sortArrays && Array.isArray(parent) ? undefined : (parent as Record<string, Data>)[hint.key];
+		}
+		case "none":
+		case "destroyed":
+		case "other":
+		case "plain":
+			return undefined;
+	}
+}
+
+function hintExpectation(plan: Plan, index: number, step: HashStep, sortArrays: boolean): HintExpectation {
+	const previous = previousData(plan, step.hint, sortArrays);
+	const target = previous === undefined ? undefined : (step.hint as HeldHint | SubtreeHint).target;
+	const equal = (value: Data, other: Data) => structuralKey(value, sortArrays) === structuralKey(other, sortArrays);
+	const pairs = sameKind(step.data, previous) && !(sortArrays && Array.isArray(step.data));
+	const before = previous as Record<string, Data>;
+	const parts = pairs
+		? Object.entries(step.data)
+				.filter(([name, child]) => isObject(child) && Object.hasOwn(before, name) && equal(child, before[name]))
+				.map(([name]) => name)
+		: [];
+	const rehashed = previous === undefined || sortArrays ? undefined : rehashable(step.data, previous);
+	return {
+		step: index,
+		kind: step.hint.kind,
+		target,
+		whole: previous !== undefined && equal(step.data, previous),
+		parts,
+		untouched: rehashed === undefined ? [] : [...new Set(stringsOf(step.data))].filter((text) => !rehashed.includes(text)),
+	};
 }
 
 // Peers are the results the caller holds at this hash that were returned
@@ -586,6 +744,7 @@ function model(plan: Plan): Expected {
 	const sortArrays = plan.sortArrays === true;
 	const held = new Map<number, { key: string; epoch: number; data: DataRecord | DataTuple }>();
 	const hashes: Array<HashExpectation> = [];
+	const hints: Array<HintExpectation> = [];
 	const rehashes: Array<number> = [];
 	const repeats: Array<RepeatExpectation> = [];
 	let epoch = 0;
@@ -605,6 +764,7 @@ function model(plan: Plan): Expected {
 					})
 					.map((name) => ({ key: name, parentIsTuple }));
 				hashes.push({ step: index, data: step.data, peers, nested });
+				if (step.hint.kind !== "none") hints.push(hintExpectation(plan, index, step, sortArrays));
 				held.set(index, { key: structural, epoch, data: step.data });
 				break;
 			}
@@ -628,7 +788,7 @@ function model(plan: Plan): Expected {
 			}
 		}
 	});
-	return { sortArrays, hashes, rehashes, repeats };
+	return { sortArrays, hashes, hints, rehashes, repeats };
 }
 
 // ---------------------------------------------------------------- driver
@@ -660,6 +820,18 @@ interface HashObservation {
 	stale?: Array<string>;
 	frozen?: Frozenness;
 	registered?: RegisteredObservation;
+	hint?: HintObservation;
+}
+
+interface HintObservation {
+	/** Whether æ(v′) without previous, for a fresh v′ equal to v called right after, returns the same reference, or the error it threw. */
+	unhinted: boolean | string;
+	/** Whether the result is previous itself. */
+	whole: boolean;
+	/** Keys whose record or tuple in the result is the one of previous at that key. */
+	parts: Array<string>;
+	/** String.prototype.charCodeAt calls made inside the æ call that passed previous, per string. */
+	reads: Array<[string, number]>;
 }
 
 interface RehashObservation {
@@ -857,18 +1029,64 @@ interface Run {
 // Synchronous on purpose: the canonical value lives only in this frame and in
 // `held`, so dropping it from `held` leaves nothing in the async driver frame
 // that would keep it alive across a gc step.
-function hashStep(run: Run, meter: Meter, index: number, step: HashStep): void {
+function previousOf(run: Run, other: Haesh, step: HashStep): unknown {
+	switch (step.hint.kind) {
+		case "none":
+			return undefined;
+		case "held":
+		case "destroyed":
+			return run.held.get(step.hint.target);
+		case "subtree":
+			return (run.held.get(step.hint.target) as Record<string, unknown> | undefined)?.[step.hint.key];
+		case "other":
+			return other(freshInput(step.data, step.order + 1, run.sortArrays));
+		case "plain":
+			return freshInput(step.data, step.order + 1, run.sortArrays);
+	}
+}
+
+function readCounted(æ: Haesh, input: ObjectValue | ArrayValue, previous: unknown, reads: Map<string, number>): object {
+	const charCodeAt = String.prototype.charCodeAt;
+	String.prototype.charCodeAt = function (this: string, index: number): number {
+		reads.set(this, (reads.get(this) ?? 0) + 1);
+		return charCodeAt.call(this, index);
+	};
+	try {
+		return æ(input, previous) as object;
+	} finally {
+		String.prototype.charCodeAt = charCodeAt;
+	}
+}
+
+function hintObservation(run: Run, step: HashStep, canonical: object, previous: unknown, reads: Map<string, number>): HintObservation {
+	let unhinted: boolean | string;
+	try {
+		unhinted = run.æ(freshInput(step.data, step.order + 1, run.sortArrays)) === canonical;
+	} catch (error) {
+		unhinted = messageOf(error);
+	}
+	const before = (isObject(previous) ? previous : {}) as Record<string, unknown>;
+	const parts = Object.entries(isObject(canonical) ? canonical : {})
+		.filter(([name, child]) => isObject(child) && Object.hasOwn(before, name) && before[name] === child)
+		.map(([name]) => name);
+	return { unhinted, whole: canonical === previous, parts, reads: [...reads] };
+}
+
+function hashStep(run: Run, meter: Meter, other: Haesh, index: number, step: HashStep): void {
 	const { æ, sortArrays, held, returns, observe } = run;
 	const stale: Array<string> = [];
+	const reads = new Map<string, number>();
 	let input: ObjectValue | ArrayValue;
 	let canonical: object;
+	let previous: unknown;
 	let result: number;
 	try {
 		input = step.shallow
 			? shallowInput(æ, step.data, step.order, sortArrays, returns, stale)
 			: freshInput(step.data, step.order, sortArrays);
+		previous = previousOf(run, other, step);
 		const before = meter.registered;
-		canonical = æ(input) as object;
+		canonical = readCounted(æ, input, previous, reads);
 		result = meter.registered - before;
 	} catch (error) {
 		observe("hash", { step: index, error: messageOf(error) } satisfies HashObservation);
@@ -887,6 +1105,7 @@ function hashStep(run: Run, meter: Meter, index: number, step: HashStep): void {
 	}
 	const registered = { result, again: meter.registered - beforeAgain };
 	const nested = nestedOf(run, meter, canonical, step, stale);
+	const hint = step.hint.kind === "none" ? undefined : hintObservation(run, step, canonical, previous, reads);
 	observe("hash", {
 		step: index,
 		sameAs,
@@ -896,6 +1115,7 @@ function hashStep(run: Run, meter: Meter, index: number, step: HashStep): void {
 		stale,
 		frozen: frozennessOf(canonical),
 		registered,
+		hint,
 	} satisfies HashObservation);
 	held.set(index, canonical);
 	run.inputs.set(index, input);
@@ -1081,6 +1301,7 @@ async function driver(
 		}
 		const [æ, destroy] = instance;
 		const collected: Array<number> = [];
+		const [other] = createHaesh({ sortArrays: plan.sortArrays, freeze: plan.freeze });
 		const run: Run = {
 			æ: metered(æ, meter),
 			sortArrays: plan.sortArrays === true,
@@ -1097,7 +1318,7 @@ async function driver(
 			const step = plan.steps[index];
 			switch (step.kind) {
 				case "hash":
-					hashStep(run, meter, index, step);
+					hashStep(run, meter, other, index, step);
 					break;
 				case "invalid":
 					invalidStep(run, index, step);
@@ -1161,6 +1382,14 @@ const INPUT_REPEATED = "same input instance passed again";
 const CANONICAL_CHILDREN = "fresh input with canonical children";
 const THREW_PART_WAY = "input that throws part way";
 const LONG_PAIR_ACROSS_GC = "held long string re-hashed after gc, another long string of its length hashed before it";
+const HINT_EQUAL = "previous equal to the data";
+const HINT_PART_CHANGED = "previous with an equal part and a changed part";
+const HINT_SUBTREE = "previous is a part of a held result";
+const HINT_PLAIN = "previous is a plain object";
+const HINT_OTHER = "previous is a result of another instance";
+const HINT_DESTROYED = "previous is a result from before destroy()";
+
+const HINT_STATES = [HINT_EQUAL, HINT_PART_CHANGED, HINT_SUBTREE, HINT_PLAIN, HINT_OTHER, HINT_DESTROYED];
 
 const STATES = [
 	HELD_REHASHED,
@@ -1204,6 +1433,14 @@ function reached(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expect
 		if (hash.nested.length > 0) states.add(NESTED);
 		if (hash.peers.some((peer) => peer.equal && longPairAcrossGc(plan, hash, peer))) states.add(LONG_PAIR_ACROSS_GC);
 	}
+	for (const hint of expected.hints) {
+		if (hint.whole) states.add(HINT_EQUAL);
+		if (!hint.whole && hint.parts.length > 0) states.add(HINT_PART_CHANGED);
+		if (hint.kind === "subtree") states.add(HINT_SUBTREE);
+		if (hint.kind === "plain") states.add(HINT_PLAIN);
+		if (hint.kind === "other") states.add(HINT_OTHER);
+		if (hint.kind === "destroyed") states.add(HINT_DESTROYED);
+	}
 	if (expected.rehashes.length > 0) states.add(OLD_REFERENCE_HASHED);
 	if (expected.repeats.length > 0) states.add(INPUT_REPEATED);
 	if (plan.steps.some((step) => step.kind === "invalid")) states.add(THREW_PART_WAY);
@@ -1222,8 +1459,8 @@ function reached(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expect
 	return [...states];
 }
 
-function hashOf(item: number, order = 0, shallow = false): HashCommand {
-	return { kind: "hash", item, order, shallow };
+function hashOf(item: number, order = 0, shallow = false, hint: HintKind = "none", source = 0): HashCommand {
+	return { kind: "hash", item, order, shallow, hint, source };
 }
 
 // Each construction keeps the generated options and replaces the pool and the
@@ -1423,7 +1660,7 @@ const CYCLE = constructed[6].name;
 const histories = {
 	arbitrary,
 	states: STATES,
-	measured: [LONG_PAIR_ACROSS_GC],
+	measured: [LONG_PAIR_ACROSS_GC, ...HINT_STATES],
 	runs: ORACLE_RUNS,
 	fixedSeeds: [20261209],
 	constructed,
@@ -1433,7 +1670,7 @@ const histories = {
 const sameReferenceHistories = {
 	...histories,
 	states: [...STATES, LONG_PAIR_ACROSS_GC],
-	measured: [],
+	measured: HINT_STATES,
 	constructed: [
 		...constructed,
 		{
@@ -2033,6 +2270,209 @@ oracleProperty({
 					trace,
 					(hash) => hash.registered !== undefined,
 					(hash) => ({ ...hash, registered: { result: 0, again: 1 } }),
+				),
+		},
+	],
+});
+
+// ---------------------------------------------------------------- previous hint
+
+const L17 = "previous hint";
+
+function checkHint(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Verdict {
+	const observed = hashObservations(trace);
+	for (const owed of expected.hints) {
+		const error = observed.get(owed.step)?.error;
+		if (error !== undefined) {
+			return violation("hash", `æ(v, previous) at step ${owed.step} threw (previous ${owed.kind})`, L17, {
+				actual: error,
+				expected: "a result",
+			});
+		}
+		const actual = observed.get(owed.step)?.hint;
+		if (actual === undefined) continue;
+		if (actual.unhinted !== true) {
+			return violation("hash", `æ(v, previous) at step ${owed.step} is not æ(v) (previous ${owed.kind})`, L17, {
+				actual: actual.unhinted,
+				expected: true,
+			});
+		}
+		if (owed.target === undefined || observed.get(owed.target)?.sameAs === undefined) continue;
+		if (owed.whole && !actual.whole) {
+			return violation("hash", `step ${owed.step} hashed data equal to previous, but æ did not return previous`, L17, {
+				actual: false,
+				expected: true,
+			});
+		}
+		const missing = owed.parts.filter((name) => !actual.parts.includes(name));
+		if (missing.length > 0) {
+			return violation("hash", `at step ${owed.step} the parts equal to previous are not the parts of previous`, L17, {
+				actual: actual.parts,
+				expected: owed.parts,
+			});
+		}
+		const reread = actual.reads.filter(([text]) => owed.untouched.includes(text));
+		if (reread.length > 0) {
+			return violation("hash", `step ${owed.step} hashed strings again that sit only in parts equal to previous`, L17, {
+				actual: reread.map(([text, calls]) => [text.length > 8 ? `${text.slice(0, 8)}… (${text.length})` : text, calls]),
+				expected: [],
+			});
+		}
+	}
+	return pass;
+}
+
+const HINT_PARTS = "records with long strings hashed with previous: equal, one part changed, a key added, removed and swapped, with canonical children, and a part of it";
+const HINT_SHAPES = "records and tuples with long strings hashed with previous of the other kind, a tuple with one nested tuple changed, and a record with one value changed";
+const HINT_IGNORED = "previous that is not a canonical result: a plain copy, a result of another instance, a result from before destroy()";
+
+const hintHistories = {
+	...histories,
+	states: HINT_STATES,
+	measured: [...STATES, LONG_PAIR_ACROSS_GC],
+	constructed: [
+		{
+			name: HINT_PARTS,
+			enters: [HINT_EQUAL, HINT_PART_CHANGED, HINT_SUBTREE],
+			build: (generated: History): History => ({
+				sortArrays: undefined,
+				freeze: generated.freeze,
+				pool: [
+					{
+						kind: "record",
+						entries: [
+							["a", { kind: "record", entries: [["b", LONG]] }],
+							["b", Number.NaN],
+							["c", { kind: "tuple", items: ["x", LONG_PEER] }],
+						],
+					},
+					{ kind: "record", entries: [["a", { kind: "record", entries: [["b", LONG]] }], ["c", null]] },
+					{ kind: "record", entries: [["b", LONG]] },
+					{ kind: "record", entries: [["a", { kind: "record", entries: [["b", LONG]] }], ["b", "y"]] },
+				],
+				commands: [
+					hashOf(0),
+					hashOf(0, 1, false, "held", 0),
+					hashOf(1, 0, false, "held", 0),
+					hashOf(0, 0, false, "held", 2),
+					hashOf(1, 1, true, "held", 0),
+					hashOf(2, 0, false, "subtree", 0),
+					hashOf(3, 0, false, "held", 2),
+				],
+			}),
+		},
+		{
+			name: HINT_SHAPES,
+			enters: [HINT_EQUAL, HINT_PART_CHANGED],
+			build: (generated: History): History => ({
+				sortArrays: undefined,
+				freeze: generated.freeze,
+				pool: [
+					{ kind: "record", entries: [["a", { kind: "record", entries: [["b", LONG]] }], ["c", "x"]] },
+					{ kind: "tuple", items: [{ kind: "record", entries: [["b", LONG]] }, { kind: "tuple", items: ["x", LONG_PEER] }, "y"] },
+					{ kind: "tuple", items: [{ kind: "record", entries: [["b", LONG]] }, { kind: "tuple", items: ["y", LONG_PEER] }, "y"] },
+					{ kind: "record", entries: [["a", { kind: "record", entries: [["b", LONG]] }], ["c", "y"]] },
+				],
+				commands: [
+					hashOf(0),
+					hashOf(1, 0, false, "held", 0),
+					hashOf(0, 1, false, "held", 1),
+					hashOf(2, 0, false, "held", 1),
+					hashOf(1, 1, false, "held", 1),
+					hashOf(3, 0, false, "held", 0),
+				],
+			}),
+		},
+		{
+			name: HINT_IGNORED,
+			enters: [HINT_EQUAL, HINT_PLAIN, HINT_OTHER, HINT_DESTROYED],
+			build: (generated: History): History => ({
+				sortArrays: generated.sortArrays,
+				freeze: generated.freeze,
+				pool: [{ kind: "record", entries: [["a", { kind: "record", entries: [["b", LONG]] }], ["c", "x"]] }],
+				commands: [
+					hashOf(0),
+					hashOf(0, 1, false, "plain"),
+					hashOf(0, 1, false, "other"),
+					{ kind: "destroy" },
+					hashOf(0, 0, false, "destroyed", 0),
+					hashOf(0, 1, false, "held", 0),
+				],
+			}),
+		},
+	],
+};
+
+function corruptFirstHint(
+	trace: ReadonlyArray<Observation>,
+	matches: (hint: HintObservation) => boolean,
+	change: (hint: HintObservation) => HintObservation,
+): ReadonlyArray<Observation> | undefined {
+	return corruptFirstHash(
+		trace,
+		(hash) => hash.hint !== undefined && matches(hash.hint),
+		(hash) => ({ ...hash, hint: change(hash.hint as HintObservation) }),
+	);
+}
+
+oracleProperty({
+	...shared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-previous-hint",
+	work: { ratio: 1 },
+	law: {
+		statement:
+			"For every hash of data v with a previous p: æ(v, p) === æ(v), whether or not p is a canonical result of this instance; a p that is not one (a plain object, a result of another instance, a result from before destroy()) is ignored; and when p is one, æ returns p when v equals p, each record or tuple of v equal to the one of p at its key holds that one in the result, and with sortArrays off æ makes no charCodeAt call on a string that sits only inside parts equal to p at the same position.",
+		authority:
+			"README.md:78-82 (\"`previous` is an optional hint: a canonical value that the same instance returned before.\" \"`æ` compares `value` with `previous`. It returns each equal object or array from `previous` without a new hash. When a part changed, `æ` hashes that part and its direct values again.\" \"`æ` ignores a `previous` that is not a canonical result of the same instance. This includes a plain object, a value from a different instance, and a value from before `destroy()`.\" \"`previous` does not change the result: `æ(value, previous) === æ(value)`.\"), approved as a law by Martin Adamko (GitHub attitude) on 2026-12-13 when he chose to build the \"previous hint law\" group.",
+		limits:
+			"\"Without a new hash\" is observed as charCodeAt calls, so it is judged only on strings: a part that holds only numbers, booleans, null or undefined is judged by the work bound alone. Under sortArrays the work is not judged: æ pairs the items of a tuple with previous by position, so a reordered tuple that equals previous is hashed again, and a tuple's canonical order is the order first seen. A part of a tuple is judged for identity only with sortArrays off, and under sortArrays a previous taken at an index of a held tuple is judged only for æ(v, p) === æ(v), because the canonical tuple keeps the order first seen. Parts are judged one level down; deeper equal parts only through the strings they hold. Ignoring is judged through æ(v, p) === æ(v), not through the work an ignored p saves or costs. previous is a held result, a part of one at its first nested key, a held result from before destroy(), a result of another instance with the same options for equal data, or a plain copy of the data; a dropped result is not passed, because a caller that passes a result holds it. The limits of the same-reference law apply.",
+	},
+	histories: hintHistories,
+	check: checkHint,
+	calibrations: [
+		{
+			name: "æ(v, p) differs from æ(v)",
+			law: L17,
+			history: { constructed: HINT_IGNORED },
+			corrupt: (trace) =>
+				corruptFirstHint(
+					trace,
+					(hint) => hint.unhinted === true,
+					(hint) => ({ ...hint, unhinted: false }),
+				),
+		},
+		{
+			name: "data equal to previous gets a new reference",
+			law: L17,
+			history: { constructed: HINT_PARTS },
+			corrupt: (trace) =>
+				corruptFirstHint(
+					trace,
+					(hint) => hint.whole,
+					(hint) => ({ ...hint, whole: false }),
+				),
+		},
+		{
+			name: "a part equal to previous is not the part of previous",
+			law: L17,
+			history: { constructed: HINT_PARTS },
+			corrupt: (trace) =>
+				corruptFirstHint(
+					trace,
+					(hint) => !hint.whole && hint.parts.length > 0,
+					(hint) => ({ ...hint, parts: [] }),
+				),
+		},
+		{
+			name: "a long string inside an equal part is hashed again",
+			law: L17,
+			history: { constructed: HINT_PARTS },
+			corrupt: (trace) =>
+				corruptFirstHint(
+					trace,
+					(hint) => hint.whole,
+					(hint) => ({ ...hint, reads: [[LONG, 24]] }),
 				),
 		},
 	],
