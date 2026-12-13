@@ -16,6 +16,7 @@ Object.isFrozen(æ({ a: [1] }).a) // → true when freeze is true, false otherwi
 const old = æ({ a: 1 }); destroy()
 æ({ a: 1 }) !== old; æ(old) !== old // → true: no reference from before destroy() comes back
 æ([v]) for 64 held different numbers v chosen without the seed // → no node_table chain longer than 2
+æ({ a: 1 }) !== æ({ a: 0 }) // → true also when every record and tuple has one hash
 æ(c) // → no FinalizationRegistry register call when the call adds no node
 æ({ a: s }) twice for a string s of 4,096 characters // → the second call makes at most 24 charCodeAt calls on s
 æ({ a: s }), æ({ a: t }) in turn for 1,000 pairs that differ in one sampled character // → at most 5% of pairs make more than 24 calls after two steps
@@ -110,15 +111,27 @@ the throw must undo it.
 
 Laws approved by Martin Adamko (GitHub attitude), 2026-12-13. Hash spread:
 for every 64 held values chosen without knowledge of the instance seed that
-differ in one leaf of one type (a string of at least 4,096 characters, a
-number, or a shorter string), the longest chain in the node_table that `ref`
-exposes is at most 2 (README.md:14, 43). The bound holds only for such values
-by the maintainer's decision of 2026-12-10 that the seed is the guard: the
-random per-instance seed, not the hash, defends against hash flooding, so
-doubles crafted from a known seed can make longer chains. A hash that ignores
-the leaf puts all 64 values in one chain; one shared 32-bit hash is allowed,
+differ in one leaf of one kind (a string of at least 4,096 characters, a
+number, a shorter string, one character of a string of 32 to 160 characters,
+a bigint, a record key name, a function, or an object the leaf hook keys by
+value) or in the 8 booleans of a tuple, the longest chain in the node_table
+that `ref` exposes is at most 2 (README.md:14, 43). Hash values are not a
+contract (decision by Martin Adamko, 2026-12-13): the law judges chain
+lengths, never a hash. The bound holds only for such values by the
+maintainer's decision of 2026-12-10 that the seed is the guard: the random
+per-instance seed, not the hash, defends against hash flooding, so doubles
+crafted from a known seed can make longer chains. A hash that ignores the
+leaf puts all 64 values in one chain; one shared 32-bit hash is allowed,
 because an integer n and the double whose low word is n share a hash for some
-seeds. Its histories pin the instance seed through Math.random.
+seeds. Its histories pin the instance seed through Math.random, and vary one
+string character at each of the first and the last 8 indexes, because a long
+string is hashed in four interleaved lanes.
+Collisions: the same-reference and different-reference laws also hold when
+every record and tuple of the instance has one hash. Their histories fold the
+node_table that `ref` exposes, so its get, set and delete file every hash
+under one key and each lookup walks one chain of every node, live or dead.
+Keys include "0" and "length", so a record { "0": v } or
+{ "0": v, length: 1 } sits in the chain of the tuple [v].
 Registry calls: an æ call that adds no node makes no FinalizationRegistry
 register call. The driver counts the calls made inside its æ calls, and the
 model owes none for æ(c) right after c is returned, for æ(d[k]) right after
@@ -217,7 +230,7 @@ import fc from "fast-check";
 import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
 import type { Observation, Verdict } from "@tanstack/oracles";
 import { createHaesh } from "../src/index.ts";
-import type { ArrayValue, CreateOptions, LeafKey, ObjectValue, State, TableEntry } from "../src/index.ts";
+import type { ArrayValue, CreateOptions, LeafKey, ObjectValue, State, TableEntry, Value } from "../src/index.ts";
 
 const ORACLE_RUNS = oracleRuns(15);
 
@@ -225,7 +238,7 @@ const ORACLE_RUNS = oracleRuns(15);
 
 type Leaf = string | number | bigint | boolean | null | undefined;
 const KEYS = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q"] as const;
-type Key = (typeof KEYS)[number];
+type Key = (typeof KEYS)[number] | "0" | "length";
 
 interface RecordShape {
 	kind: "record";
@@ -354,7 +367,7 @@ const leaf = fc.constantFrom<Leaf>(
 );
 const key = fc.constantFrom<Key>("a", "b", "c");
 
-function recordOf(value: fc.Arbitrary<Shape>): fc.Arbitrary<RecordShape> {
+function recordOf(key: fc.Arbitrary<Key>, value: fc.Arbitrary<Shape>): fc.Arbitrary<RecordShape> {
 	return fc.record({
 		kind: fc.constant("record" as const),
 		entries: fc.array(fc.tuple(key, value), { maxLength: 3 }),
@@ -368,11 +381,6 @@ function tupleOf(value: fc.Arbitrary<Shape>): fc.Arbitrary<TupleShape> {
 	});
 }
 
-const inner: fc.Arbitrary<Shape> = fc.oneof(
-	{ arbitrary: leaf, weight: 3 },
-	{ arbitrary: recordOf(leaf), weight: 1 },
-	{ arbitrary: tupleOf(leaf), weight: 1 },
-);
 const wideRecord: fc.Arbitrary<RecordShape> = fc.record({
 	kind: fc.constant("record" as const),
 	entries: fc.uniqueArray(fc.tuple(fc.constantFrom(...KEYS), leaf), {
@@ -381,11 +389,19 @@ const wideRecord: fc.Arbitrary<RecordShape> = fc.record({
 		selector: ([name]) => name,
 	}),
 });
-const top: fc.Arbitrary<TopShape> = fc.oneof(
-	{ arbitrary: recordOf(inner), weight: 4 },
-	{ arbitrary: tupleOf(inner), weight: 4 },
-	{ arbitrary: wideRecord, weight: 1 },
-);
+
+function topOf(key: fc.Arbitrary<Key>): fc.Arbitrary<TopShape> {
+	const inner: fc.Arbitrary<Shape> = fc.oneof(
+		{ arbitrary: leaf, weight: 3 },
+		{ arbitrary: recordOf(key, leaf), weight: 1 },
+		{ arbitrary: tupleOf(leaf), weight: 1 },
+	);
+	return fc.oneof(
+		{ arbitrary: recordOf(key, inner), weight: 4 },
+		{ arbitrary: tupleOf(inner), weight: 4 },
+		{ arbitrary: wideRecord, weight: 1 },
+	);
+}
 
 const slot = fc.nat(3);
 
@@ -422,12 +438,17 @@ const command: fc.Arbitrary<Command> = fc.oneof(
 	},
 );
 
-const arbitrary: fc.Arbitrary<History> = fc.record({
-	sortArrays: fc.constantFrom(false, true, undefined),
-	freeze: fc.constantFrom(false, true, undefined),
-	pool: fc.array(top, { minLength: 1, maxLength: 4 }),
-	commands: fc.array(command, { maxLength: 8 }),
-});
+function historiesOver(key: fc.Arbitrary<Key>): fc.Arbitrary<History> {
+	return fc.record({
+		sortArrays: fc.constantFrom(false, true, undefined),
+		freeze: fc.constantFrom(false, true, undefined),
+		pool: fc.array(topOf(key), { minLength: 1, maxLength: 4 }),
+		commands: fc.array(command, { maxLength: 8 }),
+	});
+}
+
+const arbitrary = historiesOver(key);
+const collidingArbitrary = historiesOver(fc.constantFrom<Key>("a", "b", "c", "0", "length"));
 
 // ---------------------------------------------------------------- plan
 
@@ -1289,6 +1310,22 @@ function captureUncaught(errors: Array<string>): () => void {
 	};
 }
 
+interface FoldObservation {
+	longest: number;
+}
+
+function foldTable(state: State, folded: FoldObservation): void {
+	const table = state.node_table;
+	const { get, set, delete: remove } = Map.prototype;
+	table.get = () => get.call(table, 0);
+	table.set = (_hash, entry) => {
+		set.call(table, 0, entry);
+		folded.longest = Math.max(folded.longest, longestChain(state));
+		return table;
+	};
+	table.delete = () => remove.call(table, 0);
+}
+
 // Runs the plan on one fresh instance. The driver's FinalizationRegistry
 // records which hash steps' results were collected, observed at each gc step,
 // so the reach counts show that the gc steps freed something. A plan with a gc
@@ -1301,6 +1338,7 @@ async function driver(
 	plan: Plan,
 	observe: (checkpoint: string, value: unknown) => void,
 	drain = false,
+	fold = false,
 ): Promise<void> {
 	const collect = (globalThis as { gc?: (options?: { type: "major"; flavor: "last-resort" }) => void }).gc;
 	if (typeof collect !== "function") {
@@ -1335,6 +1373,8 @@ async function driver(
 			return;
 		}
 		observeRef("createHaesh");
+		const folded: FoldObservation = { longest: 0 };
+		if (fold && state !== undefined) foldTable(state, folded);
 		const [æ, destroy] = instance;
 		const collected: Array<number> = [];
 		const [other] = createHaesh({ sortArrays: plan.sortArrays, freeze: plan.freeze });
@@ -1383,6 +1423,7 @@ async function driver(
 				case "destroy":
 					destroy();
 					run.returns.epoch += 1;
+					if (fold && state !== undefined) foldTable(state, folded);
 					observeRef(`destroy() at step ${index}`);
 					break;
 				case "rehash":
@@ -1400,6 +1441,7 @@ async function driver(
 		}
 		observeRef("the end of the history");
 		if (drain && state !== undefined) observe("state", sizesOf(state));
+		if (fold) observe("fold", { longest: folded.longest } satisfies FoldObservation);
 		observe("uncaught", { errors } satisfies ErrorsObservation);
 	} finally {
 		unmeter();
@@ -2023,6 +2065,151 @@ oracleProperty({
 				corruptFirstHash(
 					trace,
 					(hash) => hash.step === 3,
+					(hash) => ({ ...hash, sameAs: [0] }),
+				),
+		},
+	],
+});
+
+const COLLIDED = "three or more nodes in one node_table chain";
+
+function collidingReached(plan: Plan, trace: ReadonlyArray<Observation>, expected: Expected): Array<string> {
+	const fold = trace.find((observation) => observation.checkpoint === "fold")?.value as FoldObservation | undefined;
+	const states = reached(plan, trace, expected);
+	return (fold?.longest ?? 0) >= 3 ? [...states, COLLIDED] : states;
+}
+
+const COLLIDING_REQUIRED = [HELD_REHASHED, DIFFERENT_HELD, DROPPED_COLLECTED, COLLIDED];
+const COLLIDING_RECORDS = 'records { a: 1 }, { a: 0 }, { a: undefined } and { b: undefined } held in one chain';
+const COLLIDING_RECORD_TUPLE = 'tuple ["x"], records { "0": "x" } and { "0": "x", length: 1 }, and tuple ["y"] held in one chain';
+const COLLIDING_UNLINK = 'records { a: 0 }, { a: 1 } and { a: "x" } in one chain, the oldest dropped and collected, the middle one hashed again';
+
+const collidingHistories = {
+	arbitrary: collidingArbitrary,
+	states: COLLIDING_REQUIRED,
+	measured: [...STATES, LONG_PAIR_ACROSS_GC, ...HINT_STATES].filter((state) => !COLLIDING_REQUIRED.includes(state)),
+	runs: ORACLE_RUNS,
+	fixedSeeds: [20261209],
+	bases: 1,
+	constructed: [
+		{
+			name: COLLIDING_RECORDS,
+			enters: [COLLIDED, HELD_REHASHED, DIFFERENT_HELD],
+			build: (generated: History): History => ({
+				sortArrays: generated.sortArrays,
+				freeze: generated.freeze,
+				pool: [
+					{ kind: "record", entries: [["a", 1]] },
+					{ kind: "record", entries: [["a", 0]] },
+					{ kind: "record", entries: [["a", undefined]] },
+					{ kind: "record", entries: [["b", undefined]] },
+				],
+				commands: [hashOf(0), hashOf(1), hashOf(2), hashOf(3)],
+			}),
+		},
+		{
+			name: COLLIDING_RECORD_TUPLE,
+			enters: [COLLIDED, HELD_REHASHED, DIFFERENT_HELD],
+			build: (generated: History): History => ({
+				sortArrays: generated.sortArrays,
+				freeze: generated.freeze,
+				pool: [
+					{ kind: "tuple", items: ["x"] },
+					{ kind: "record", entries: [["0", "x"]] },
+					{ kind: "record", entries: [["0", "x"], ["length", 1]] },
+					{ kind: "tuple", items: ["y"] },
+				],
+				commands: [hashOf(0), hashOf(1), hashOf(2), hashOf(3)],
+			}),
+		},
+		{
+			name: 'tuples ["x", "y"], ["y", 1] and ["x"] held in one chain under sortArrays',
+			enters: [COLLIDED, HELD_REHASHED, DIFFERENT_HELD],
+			build: (generated: History): History => ({
+				sortArrays: true,
+				freeze: generated.freeze,
+				pool: [
+					{ kind: "tuple", items: ["x", "y"] },
+					{ kind: "tuple", items: ["y", 1] },
+					{ kind: "tuple", items: ["x"] },
+				],
+				commands: [hashOf(0), hashOf(1), hashOf(2)],
+			}),
+		},
+		{
+			name: COLLIDING_UNLINK,
+			enters: COLLIDING_REQUIRED,
+			build: (generated: History): History => ({
+				sortArrays: generated.sortArrays,
+				freeze: generated.freeze,
+				pool: [
+					{ kind: "record", entries: [["a", 0]] },
+					{ kind: "record", entries: [["a", 1]] },
+					{ kind: "record", entries: [["a", "x"]] },
+				],
+				commands: [hashOf(0), hashOf(1), hashOf(2), { kind: "drop", slot: 0 }, { kind: "gc" }, hashOf(1, 1)],
+			}),
+		},
+	],
+};
+
+const COLLIDING_LIMITS =
+	'Every hash collides because the driver folds the node_table that ref exposes: its get, set and delete file every hash under one key, so each chain is the one a shared hash gives. A lookup that does not go through node_table is not folded; the state "three or more nodes in one node_table chain" shows that the fold took effect. Keys are a, b, c, "0" and "length". No functions, -0, prototype-named or symbol keys, or inputs mutated after hashing.';
+const COLLIDING_AUTHORITY =
+	"Decision by Martin Adamko (GitHub attitude), 2026-12-13: hash values are not a contract, so exactness may not rest on them.";
+const collidingShared = {
+	...shared,
+	reached: collidingReached,
+	driver: (plan: Plan, observe: (checkpoint: string, value: unknown) => void) => driver(plan, observe, false, true),
+	histories: collidingHistories,
+};
+
+oracleProperty({
+	...collidingShared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-same-data-same-reference-under-collisions",
+	law: {
+		statement:
+			"For every history on one instance in which every record and tuple has one hash, and every datum d whose result c the caller still holds, with no destroy() since c was returned, æ(d′) === c for every fresh structurally equal d′.",
+		authority: `README.md:6 and README.md:8-9, as for haesh-same-data-same-reference. ${COLLIDING_AUTHORITY}`,
+		limits: `Results from before the last destroy() are not compared. ${COLLIDING_LIMITS}`,
+	},
+	check: checkSameReference,
+	calibrations: [
+		{
+			name: "the middle record hashed again after the oldest was cleaned up returns a new reference",
+			law: L1,
+			history: { constructed: COLLIDING_UNLINK },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => (hash.sameAs?.length ?? 0) > 0,
+					(hash) => ({ ...hash, sameAs: [] }),
+				),
+		},
+	],
+});
+
+oracleProperty({
+	...collidingShared,
+	owns: ["src/index.ts#createHaesh"],
+	id: "haesh-different-data-different-reference-under-collisions",
+	law: {
+		statement:
+			"For every two structurally different data hashed on one instance in which every record and tuple has one hash, both held, with no destroy() between them, æ returns different references.",
+		authority: `README.md:8-9, as for haesh-different-data-different-reference. ${COLLIDING_AUTHORITY}`,
+		limits: `Only results returned since the last destroy() are compared. ${COLLIDING_LIMITS}`,
+	},
+	check: checkDifferentReference,
+	calibrations: [
+		{
+			name: "the record { \"0\": \"x\" } shares the reference of the tuple [\"x\"] in its chain",
+			law: L2,
+			history: { constructed: COLLIDING_RECORD_TUPLE },
+			corrupt: (trace) =>
+				corruptFirstHash(
+					trace,
+					(hash) => hash.step === 1,
 					(hash) => ({ ...hash, sameAs: [0] }),
 				),
 		},
@@ -4270,17 +4457,29 @@ oracleProperty({
 
 // ---------------------------------------------------------------- hash spread
 
-type SpreadKind = "long strings" | "numbers" | "short strings";
+type SpreadKind =
+	| "long strings"
+	| "numbers"
+	| "short strings"
+	| "one character"
+	| "bigints"
+	| "booleans"
+	| "key names"
+	| "functions"
+	| "leaf keys";
+
+type SpreadValue = string | number | bigint;
 
 interface SpreadHistory {
 	kind: SpreadKind;
 	wrap: "record" | "tuple";
 	/** The instance seed: Math.random returns it, over 2³², while createHaesh runs. */
 	seed: number;
-	values: Array<string | number>;
+	values: Array<SpreadValue>;
 }
 
 const SPREAD = 64;
+const BOOLEANS = 8;
 const LONGEST_CHAIN = 2;
 
 const longString = fc.tuple(fc.string({ maxLength: 8 }), fc.nat(64)).map(
@@ -4293,12 +4492,41 @@ const longString = fc.tuple(fc.string({ maxLength: 8 }), fc.nat(64)).map(
 	},
 );
 
-function spreadOf(kind: SpreadKind, values: fc.Arbitrary<string | number>): fc.Arbitrary<SpreadHistory> {
+const oneCharacter = fc
+	.tuple(
+		fc.integer({ min: 32, max: 160 }),
+		fc.nat(159),
+		fc.uniqueArray(fc.integer({ min: 0, max: 0xffff }), { minLength: SPREAD, maxLength: SPREAD }),
+	)
+	.map(
+		([length, at, codes]) => codes.map((code) => oneCharacterString(length, at % length, code)),
+		(value) => {
+			if (!Array.isArray(value) || value.length !== SPREAD || typeof value[0] !== "string") throw new Error("not generated strings");
+			const strings = value as string[];
+			const length = strings[0].length;
+			const at = strings[0].split("").findIndex((_, index) => strings.some((string) => string[index] !== "z"));
+			const codes = strings.map((string) => string.charCodeAt(at));
+			if (length < 32 || length > 160 || at < 0 || strings.some((string, index) => string !== oneCharacterString(length, at, codes[index]))) {
+				throw new Error("not generated strings");
+			}
+			return [length, at, codes];
+		},
+	);
+
+function oneCharacterString(length: number, at: number, code: number): string {
+	return "z".repeat(at) + String.fromCharCode(code) + "z".repeat(length - at - 1);
+}
+
+function spreadOf(kind: SpreadKind, values: fc.Arbitrary<SpreadValue>): fc.Arbitrary<SpreadHistory> {
+	return spreadWith(kind, fc.uniqueArray(values, { minLength: SPREAD, maxLength: SPREAD, comparator: "SameValueZero" }));
+}
+
+function spreadWith(kind: SpreadKind, values: fc.Arbitrary<Array<SpreadValue>>): fc.Arbitrary<SpreadHistory> {
 	return fc.record({
 		kind: fc.constant(kind),
 		wrap: fc.constantFrom("record" as const, "tuple" as const),
 		seed: fc.integer(),
-		values: fc.uniqueArray(values, { minLength: SPREAD, maxLength: SPREAD, comparator: "SameValueZero" }),
+		values,
 	});
 }
 
@@ -4306,7 +4534,36 @@ const spreadArbitrary: fc.Arbitrary<SpreadHistory> = fc.oneof(
 	spreadOf("long strings", longString),
 	spreadOf("numbers", fc.oneof(fc.integer(), fc.double())),
 	spreadOf("short strings", fc.string({ maxLength: 16 })),
+	spreadWith("one character", oneCharacter),
+	spreadOf("bigints", fc.bigInt()),
+	spreadOf("booleans", fc.nat(2 ** BOOLEANS - 1)),
+	spreadOf("key names", fc.string({ maxLength: 8 })),
+	spreadOf("functions", fc.integer()),
+	spreadOf("leaf keys", fc.oneof(fc.string({ maxLength: 8 }), fc.integer())),
 );
+
+class SpreadKey {
+	readonly key: string | number;
+
+	constructor(key: string | number) {
+		this.key = key;
+	}
+}
+
+function spreadLeaf(kind: SpreadKind, value: SpreadValue): unknown {
+	switch (kind) {
+		case "booleans":
+			return Array.from({ length: BOOLEANS }, (_, bit) => ((Number(value) >> bit) & 1) === 1);
+		case "key names":
+			return { [String(value)]: 0 };
+		case "functions":
+			return () => value;
+		case "leaf keys":
+			return new SpreadKey(value as string | number);
+		default:
+			return value;
+	}
+}
 
 interface SpreadObservation {
 	longestChain?: number;
@@ -4328,13 +4585,17 @@ function spreadDriver(history: SpreadHistory, observe: (checkpoint: string, valu
 	let state: State | undefined;
 	try {
 		Math.random = () => (history.seed >>> 0) / 0x100000000;
-		const [æ] = createHaesh({
+		const [æ] = createHaesh<SpreadKey | Function>({
+			leaf: (value) => (value instanceof SpreadKey ? value.key : value),
 			ref: (exposed) => {
 				state = exposed;
 			},
 		});
 		Math.random = random;
-		const held = history.values.map((value) => æ(history.wrap === "tuple" ? [value] : { a: value }));
+		const held = history.values.map((value) => {
+			const leaf = spreadLeaf(history.kind, value) as Value<SpreadKey>;
+			return æ(history.wrap === "tuple" ? [leaf] : { a: leaf });
+		});
 		observe("table", { longestChain: held.length === SPREAD && state !== undefined ? longestChain(state) : -1 } satisfies SpreadObservation);
 	} catch (error) {
 		observe("table", { error: messageOf(error) } satisfies SpreadObservation);
@@ -4357,19 +4618,28 @@ function checkSpread(history: SpreadHistory, trace: ReadonlyArray<Observation>, 
 }
 
 const SPREAD_LONG = "64 long strings that differ in their first characters";
+const SPREAD_BOOLEANS = "64 tuples of 8 booleans, the first 6 counting up";
+
+function spreadConstructed(name: string, kind: SpreadKind, value: (index: number) => SpreadValue) {
+	return {
+		name,
+		enters: [kind],
+		build: (generated: SpreadHistory): SpreadHistory => ({ ...generated, kind, values: Array.from({ length: SPREAD }, (_, index) => value(index)) }),
+	};
+}
 
 oracleProperty({
 	owns: ["src/index.ts#createHaesh"],
 	id: "haesh-hash-spread",
 	law: {
-		statement: `For every ${SPREAD} held values on one instance, chosen without knowledge of the instance seed, that differ in one leaf of one type (a string of at least 4,096 characters, a number, or a shorter string), the longest node_table chain that ref exposes is at most ${LONGEST_CHAIN}.`,
+		statement: `For every ${SPREAD} held values on one instance, chosen without knowledge of the instance seed, that differ in one leaf of one kind (a string of at least 4,096 characters, a number, a shorter string, one character of a string of 32 to 160 characters, a bigint, a record key name, a function, or an object that the leaf hook keys by value) or in the ${BOOLEANS} booleans of a tuple, the longest node_table chain that ref exposes is at most ${LONGEST_CHAIN}.`,
 		authority:
-			"README.md:14 (structural lookup uses a hash table of number hashes) and README.md:43-44 (ref exposes the internal state). Decision by Martin Adamko (GitHub attitude), 2026-12-13: values that differ in one leaf spread over the table. Decision by Martin Adamko (GitHub attitude), 2026-12-10: the seed is the guard; the random per-instance seed, not the hash, defends against hash flooding.",
-		limits: `The leaf sits in a record { a } or a tuple [v]; nested and mixed leaves are not generated. The seed is pinned per history through Math.random. The bound ${LONGEST_CHAIN} admits one shared 32-bit hash: an integer n and the double whose low word is n share a hash for some seeds. Values crafted from a known seed can make longer chains: three doubles built from hashNumber give a chain of 3.`,
+			"README.md:14 (structural lookup uses a hash table of number hashes) and README.md:43-44 (ref exposes the internal state). Decision by Martin Adamko (GitHub attitude), 2026-12-13: values that differ in one leaf spread over the table, for every leaf kind; hash values are not a contract, so the law judges chain lengths, never a hash value. Decision by Martin Adamko (GitHub attitude), 2026-12-10: the seed is the guard; the random per-instance seed, not the hash, defends against hash flooding.",
+		limits: `The leaf sits in a record { a } or a tuple [v]; a key name sits in a nested record { [name]: 0 }, the booleans in a nested tuple, and mixed leaves are not generated. A boolean tuple differs in up to ${BOOLEANS} leaves, because two values of one boolean leaf already fit the bound. The seed is pinned per history through Math.random. The bound ${LONGEST_CHAIN} admits one shared 32-bit hash: an integer n and the double whose low word is n share a hash for some seeds. Values crafted from a known seed can make longer chains: three doubles built from hashNumber give a chain of 3.`,
 	},
 	histories: {
 		arbitrary: spreadArbitrary,
-		states: ["long strings", "numbers", "short strings"],
+		states: ["long strings", "numbers", "short strings", "one character", "bigints", "booleans", "key names", "functions", "leaf keys"],
 		runs: ORACLE_RUNS,
 		fixedSeeds: [20261209],
 		bases: 1,
@@ -4401,6 +4671,18 @@ oracleProperty({
 					values: Array.from({ length: SPREAD }, (_, index) => String(index)),
 				}),
 			},
+			...[0, 1, 2, 3, 4, 5, 6, 7, 56, 57, 58, 59, 60, 61, 62, 63].map((at) =>
+				spreadConstructed(`64 strings of 64 characters that differ at index ${at}`, "one character", (index) =>
+					oneCharacterString(64, at, 0x30 + index),
+				),
+			),
+			spreadConstructed("64 integers from 0", "numbers", (index) => index),
+			spreadConstructed("64 doubles from 1 that differ in their last bits", "numbers", (index) => 1 + index * Number.EPSILON),
+			spreadConstructed("64 bigints from 0n", "bigints", (index) => BigInt(index)),
+			spreadConstructed(SPREAD_BOOLEANS, "booleans", (index) => index),
+			spreadConstructed("64 records with one key k0 to k63", "key names", (index) => `k${index}`),
+			spreadConstructed("64 functions", "functions", (index) => index),
+			spreadConstructed("64 leaves keyed 0 to 63", "leaf keys", (index) => index),
 		],
 	},
 	model: () => LONGEST_CHAIN,
@@ -4415,6 +4697,15 @@ oracleProperty({
 			corrupt: (trace) =>
 				trace.map((observation) =>
 					observation.checkpoint === "table" ? { checkpoint: "table", value: { longestChain: SPREAD } } : observation,
+				),
+		},
+		{
+			name: "three tuples of booleans share one chain",
+			law: L14,
+			history: { constructed: SPREAD_BOOLEANS },
+			corrupt: (trace) =>
+				trace.map((observation) =>
+					observation.checkpoint === "table" ? { checkpoint: "table", value: { longestChain: LONGEST_CHAIN + 1 } } : observation,
 				),
 		},
 	],
