@@ -15,9 +15,9 @@ Object.isFrozen(æ({ a: [1] }).a) // → true when freeze is true, false otherwi
 æ({ a: [1n, null, undefined, NaN, 'x'] }) // → returns, never throws
 const old = æ({ a: 1 }); destroy()
 æ({ a: 1 }) !== old; æ(old) !== old // → true: no reference from before destroy() comes back
-æ([v]) for 64 held different numbers v // → no node_table chain longer than 2
+æ([v]) for 64 held different numbers v chosen without the seed // → no node_table chain longer than 2
 æ(c) // → no FinalizationRegistry register call when the call adds no node
-æ({ a: s }) twice for a string s of 4,096 characters // → the second call reads at most 24 of them
+æ({ a: s }) twice for a string s of 4,096 characters // → the second call makes at most 24 charCodeAt calls on s
 ```
 
 Why can a held value lose its identity after a cleanup?
@@ -105,12 +105,16 @@ call that throws, so a walk that stored a nested record or a new key before
 the throw must undo it.
 
 Laws approved by Martin Adamko (GitHub attitude), 2026-12-13. Hash spread:
-for every 64 held values that differ in one leaf of one type (a string of at
-least 4,096 characters, a number, or a shorter string), the longest chain in
-the node_table that `ref` exposes is at most 2 (README.md:14, 43). A hash
-that ignores the leaf puts all 64 values in one chain; one shared 32-bit hash
-is allowed, because an integer n and the double whose low word is n share a
-hash for some seeds. Its histories pin the instance seed through Math.random.
+for every 64 held values chosen without knowledge of the instance seed that
+differ in one leaf of one type (a string of at least 4,096 characters, a
+number, or a shorter string), the longest chain in the node_table that `ref`
+exposes is at most 2 (README.md:14, 43). The bound holds only for such values
+by the maintainer's decision of 2026-12-10 that the seed is the guard: the
+random per-instance seed, not the hash, defends against hash flooding, so
+doubles crafted from a known seed can make longer chains. A hash that ignores
+the leaf puts all 64 values in one chain; one shared 32-bit hash is allowed,
+because an integer n and the double whose low word is n share a hash for some
+seeds. Its histories pin the instance seed through Math.random.
 Registry calls: an æ call that adds no node makes no FinalizationRegistry
 register call. The driver counts the calls made inside its æ calls, and the
 model owes none for æ(c) right after c is returned, for æ(d[k]) right after
@@ -118,12 +122,15 @@ model owes none for æ(c) right after c is returned, for æ(d[k]) right after
 by its whole value: the same-reference law has a history that hashes a
 4,096-character string, holds a record of a second one that differs from it
 in one character, collects garbage, and hashes that record again.
-Long-string reuse, approved under the same standing authority: a string of
-at least 4,096 characters hashed again, with no gc, collect or destroy() step
-and no other long string between, costs at most 24 character reads
-(README.md:148). destroy() frees the string hash cache (src/index.ts:709) by
-the decision that destroy() frees memory, so a step after it may read all of
-s. The driver counts String.prototype.charCodeAt calls on s.
+Long-string reuse, approved by Martin Adamko, 2026-12-13: a string s of at
+least 4,096 characters hashed again, with no gc, collect or destroy() step and
+no other long string between, makes at most 24 charCodeAt calls on s, so it
+does not hash s again (README.md:148). The destroy() exclusion was decided by
+the architect on 2026-12-13 under Martin Adamko's written standing authority
+of that date to improve and update the oracles, on the basis of his decision
+that destroy() frees memory; the cache is cleared at src/index.ts:709. The
+driver counts String.prototype.charCodeAt calls on strings equal to s, also
+when s is built again as a separate string.
 
 The model keys each datum by a tagged structural string, so undefined and a
 missing key differ, and 1, "1", 1n and true differ; an omitted sortArrays is
@@ -159,9 +166,12 @@ reference, not for identity with held results: the identity law is stated
 for fresh data. Garbage collection is forced with gc() and short timeouts,
 so a value that the engine keeps alive is not collected in that history;
 production keeps its last result alive until the next æ call. The reach
-counts show how often collection happened. Which characters the long-string
-cache samples is not a law: the samples change how much work a lookup does,
-never which reference it returns.
+counts show how often collection happened. The reach of the held long string
+re-hashed after gc records that a gc step ran, not that the WeakRef string
+hash cache was cleared. Which characters the long-string cache samples is not
+a law, by Martin Adamko's decision of 2026-12-13: the samples change how much
+work a lookup does, never which reference it returns, so the sampling mutants
+stay open.
 */
 import fc from "fast-check";
 import { oracleProperty, oracleRuns, pass, violation } from "@tanstack/oracles";
@@ -3703,10 +3713,10 @@ oracleProperty({
 	owns: ["src/index.ts#createHaesh"],
 	id: "haesh-hash-spread",
 	law: {
-		statement: `For every ${SPREAD} held values on one instance that differ in one leaf of one type (a string of at least 4,096 characters, a number, or a shorter string), the longest node_table chain that ref exposes is at most ${LONGEST_CHAIN}.`,
+		statement: `For every ${SPREAD} held values on one instance, chosen without knowledge of the instance seed, that differ in one leaf of one type (a string of at least 4,096 characters, a number, or a shorter string), the longest node_table chain that ref exposes is at most ${LONGEST_CHAIN}.`,
 		authority:
-			"README.md:14 (structural lookup uses a hash table of number hashes) and README.md:43-44 (ref exposes the internal state). Decision by Martin Adamko (GitHub attitude), 2026-12-13: values that differ in one leaf spread over the table.",
-		limits: `The leaf sits in a record { a } or a tuple [v]; nested and mixed leaves are not generated. The seed is pinned per history through Math.random. The bound ${LONGEST_CHAIN} admits one shared 32-bit hash: an integer n and the double whose low word is n share a hash for some seeds.`,
+			"README.md:14 (structural lookup uses a hash table of number hashes) and README.md:43-44 (ref exposes the internal state). Decision by Martin Adamko (GitHub attitude), 2026-12-13: values that differ in one leaf spread over the table. Decision by Martin Adamko (GitHub attitude), 2026-12-10: the seed is the guard; the random per-instance seed, not the hash, defends against hash flooding.",
+		limits: `The leaf sits in a record { a } or a tuple [v]; nested and mixed leaves are not generated. The seed is pinned per history through Math.random. The bound ${LONGEST_CHAIN} admits one shared 32-bit hash: an integer n and the double whose low word is n share a hash for some seeds. Values crafted from a known seed can make longer chains: three doubles built from hashNumber give a chain of 3.`,
 	},
 	histories: {
 		arbitrary: spreadArbitrary,
@@ -3768,6 +3778,8 @@ interface ReuseHashStep {
 	/** An index into the history's strings, taken modulo their count. */
 	string: number;
 	wrap: "record" | "tuple";
+	/** Whether the step passes an equal string built separately instead of the string itself. */
+	copy: boolean;
 }
 
 interface ReuseShortStep {
@@ -3795,6 +3807,7 @@ const REUSE_READS = 24;
 const REUSE_REPEAT = "long string hashed again";
 const REUSE_AFTER_DESTROY = "long string hashed again after destroy()";
 const REUSE_OTHER_BETWEEN = "another long string hashed between";
+const REUSE_COPY = "equal long string built separately hashed again";
 
 const reuseArbitrary: fc.Arbitrary<ReuseHistory> = fc.record({
 	strings: fc.uniqueArray(fc.oneof(longString, fc.constant(LONG), fc.constant(LONG_PEER)), { minLength: 1, maxLength: 3 }),
@@ -3805,6 +3818,7 @@ const reuseArbitrary: fc.Arbitrary<ReuseHistory> = fc.record({
 					kind: fc.constant("hash" as const),
 					string: fc.nat(2),
 					wrap: fc.constantFrom("record" as const, "tuple" as const),
+					copy: fc.boolean(),
 				}),
 				weight: 4,
 			},
@@ -3840,7 +3854,7 @@ function reuseReached(history: ReuseHistory): string[] {
 		if (step.kind === "destroy") destroyed = true;
 		if (step.kind !== "hash") continue;
 		const value = reuseStringOf(history, step);
-		if (value === previous) reached.add(destroyed ? REUSE_AFTER_DESTROY : REUSE_REPEAT);
+		if (value === previous) reached.add(destroyed ? REUSE_AFTER_DESTROY : step.copy ? REUSE_COPY : REUSE_REPEAT);
 		else if (previous !== undefined) reached.add(REUSE_OTHER_BETWEEN);
 		previous = value;
 		destroyed = false;
@@ -3862,8 +3876,9 @@ function reuseDriver(history: ReuseHistory, observe: (checkpoint: string, value:
 			if (step.kind === "destroy") return destroy();
 			if (step.kind === "short") return void æ({ a: step.text });
 			counted = reuseStringOf(history, step);
+			const value = step.copy ? counted.slice(0, 1) + counted.slice(1) : counted;
 			reads = 0;
-			æ(step.wrap === "tuple" ? [counted] : { a: counted });
+			æ(step.wrap === "tuple" ? [value] : { a: value });
 			observe("reads", { step: index, reads } satisfies ReuseObservation);
 		});
 	} catch (error) {
@@ -3896,14 +3911,14 @@ oracleProperty({
 	owns: ["src/index.ts#createHaesh"],
 	id: "haesh-long-string-reuse",
 	law: {
-		statement: `For every string s of at least 4,096 characters hashed in two hash steps, with no gc, collect or destroy() step and no other long string between them, the second step reads at most ${REUSE_READS} characters of s.`,
+		statement: `For every string s of at least 4,096 characters hashed in two hash steps, with no gc, collect or destroy() step and no other long string between them, the second hash step makes at most ${REUSE_READS} charCodeAt calls on s (it does not hash s again).`,
 		authority:
-			"README.md:148 (each instance can reuse up to 64 hashes of strings of at least 4,096 UTF-16 code units; the cache samples 24 characters and the length). Approved under the standing authority of Martin Adamko (GitHub attitude) to improve the oracles, 2026-12-13. destroy() frees the string hash cache (src/index.ts:709) by the decision of 2026-12-09 that destroy() frees memory.",
-		limits: `A read is a String.prototype.charCodeAt call on s, counted while the driver patches it. Each hash step holds s once, in a record { a } or a tuple [v], and drops its result. gc and collect steps are not generated: the histories run in one synchronous turn, where a WeakRef cannot clear.`,
+			"README.md:148 (each instance can reuse up to 64 hashes of strings of at least 4,096 UTF-16 code units; the cache samples 24 characters and the length). Approved by Martin Adamko (GitHub attitude), 2026-12-13: a repeated long string reads at most 24 characters. The destroy() exclusion was decided by the architect on 2026-12-13 under Martin Adamko's written standing authority of that date to improve and update the oracles, on the basis of his decision that destroy() frees memory; the cache is cleared at src/index.ts:709.",
+		limits: `A call on s is a String.prototype.charCodeAt call on a string equal to s, counted while the driver patches it; a step may pass s itself or an equal string built separately. Each hash step holds s once, in a record { a } or a tuple [v], and drops its result. gc and collect steps are not generated: the histories run in one synchronous turn, where a WeakRef cannot clear.`,
 	},
 	histories: {
 		arbitrary: reuseArbitrary,
-		states: [REUSE_REPEAT, REUSE_AFTER_DESTROY, REUSE_OTHER_BETWEEN],
+		states: [REUSE_REPEAT, REUSE_AFTER_DESTROY, REUSE_OTHER_BETWEEN, REUSE_COPY],
 		runs: ORACLE_RUNS,
 		fixedSeeds: [20261209],
 		bases: 1,
@@ -3914,8 +3929,19 @@ oracleProperty({
 				build: (): ReuseHistory => ({
 					strings: [LONG],
 					steps: [
-						{ kind: "hash", string: 0, wrap: "record" },
-						{ kind: "hash", string: 0, wrap: "tuple" },
+						{ kind: "hash", string: 0, wrap: "record", copy: false },
+						{ kind: "hash", string: 0, wrap: "tuple", copy: false },
+					],
+				}),
+			},
+			{
+				name: "a long string and an equal string built separately",
+				enters: [REUSE_COPY],
+				build: (): ReuseHistory => ({
+					strings: [LONG],
+					steps: [
+						{ kind: "hash", string: 0, wrap: "record", copy: false },
+						{ kind: "hash", string: 0, wrap: "tuple", copy: true },
 					],
 				}),
 			},
@@ -3924,7 +3950,7 @@ oracleProperty({
 				enters: [REUSE_AFTER_DESTROY],
 				build: (): ReuseHistory => ({
 					strings: [LONG],
-					steps: [{ kind: "hash", string: 0, wrap: "record" }, { kind: "destroy" }, { kind: "hash", string: 0, wrap: "record" }],
+					steps: [{ kind: "hash", string: 0, wrap: "record", copy: false }, { kind: "destroy" }, { kind: "hash", string: 0, wrap: "record", copy: false }],
 				}),
 			},
 			{
@@ -3933,9 +3959,9 @@ oracleProperty({
 				build: (): ReuseHistory => ({
 					strings: [LONG, LONG_PEER],
 					steps: [
-						{ kind: "hash", string: 0, wrap: "record" },
-						{ kind: "hash", string: 1, wrap: "record" },
-						{ kind: "hash", string: 1, wrap: "tuple" },
+						{ kind: "hash", string: 0, wrap: "record", copy: false },
+						{ kind: "hash", string: 1, wrap: "record", copy: false },
+						{ kind: "hash", string: 1, wrap: "tuple", copy: false },
 					],
 				}),
 			},
