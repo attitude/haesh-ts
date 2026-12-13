@@ -103,26 +103,29 @@ function markCanon(state: HaeshState): void {
 	markModified(state);
 }
 
+function isMemoComponent(declPath: NodePath<t.FunctionDeclaration>): boolean {
+	const node = declPath.node;
+	return (!node.id || isComponentName(node.id.name)) && !node.async && !node.generator && !fnHasNoHaesh(node) && hasJsx(declPath);
+}
+
+function isMemoCall(node: t.Node): boolean {
+	return t.isCallExpression(node) && t.isIdentifier(node.callee, { name: "__haeshMemo" });
+}
+
+function isMemoAssignment(path: NodePath): boolean {
+	return path.isAssignmentExpression() && isMemoCall(path.node.right);
+}
+
 function wrapFunctionDeclaration(
 	declPath: NodePath<t.FunctionDeclaration>,
+	stmt: NodePath,
 	state: HaeshState
 ): void {
-	const node = declPath.node;
-	if (!node.id || !isComponentName(node.id.name)) return;
-	if (node.async || node.generator) return;
-	if (fnHasNoHaesh(node)) return;
-	if (!hasJsx(declPath)) return;
-	const fnExpr = t.functionExpression(
-		node.id,
-		node.params,
-		node.body,
-		node.generator,
-		node.async
-	);
-	declPath.replaceWith(
-		t.variableDeclaration("const", [
-			t.variableDeclarator(t.identifier(node.id.name), memoCall(fnExpr)),
-		])
+	const id = declPath.node.id;
+	if (!id || !isMemoComponent(declPath)) return;
+	if (stmt.scope.getProgramParent().bindings[id.name].constantViolations.some(isMemoAssignment)) return;
+	stmt.insertAfter(
+		t.expressionStatement(t.assignmentExpression("=", t.identifier(id.name), memoCall(t.identifier(id.name))))
 	);
 	markMemo(state);
 }
@@ -151,33 +154,26 @@ function wrapDefaultExport(
 	stmt: NodePath<t.ExportDefaultDeclaration>,
 	state: HaeshState
 ): void {
-	const decl = stmt.node.declaration;
-	if (!t.isFunctionDeclaration(decl)) return;
-	if (decl.id && !isComponentName(decl.id.name)) return;
-	if (decl.async || decl.generator) return;
-	if (fnHasNoHaesh(decl)) return;
-	const declPath = stmt.get("declaration") as NodePath;
-	if (!hasJsx(declPath)) return;
-	const fnExpr = t.functionExpression(
-		decl.id ?? null,
-		decl.params,
-		decl.body,
-		decl.generator,
-		decl.async
-	);
-	declPath.replaceWith(memoCall(fnExpr));
-	markMemo(state);
+	const declPath = stmt.get("declaration");
+	if (!declPath.isFunctionDeclaration()) return;
+	if (declPath.node.id) {
+		wrapFunctionDeclaration(declPath, stmt, state);
+	} else if (isMemoComponent(declPath)) {
+		const decl = declPath.node;
+		declPath.replaceWith(memoCall(t.functionExpression(null, decl.params, decl.body, decl.generator, decl.async)));
+		markMemo(state);
+	}
 }
 
 function handleTopLevel(stmt: NodePath, state: HaeshState): void {
 	if (stmt.isFunctionDeclaration()) {
-		wrapFunctionDeclaration(stmt, state);
+		wrapFunctionDeclaration(stmt, stmt, state);
 	} else if (stmt.isVariableDeclaration()) {
 		wrapVariableDeclaration(stmt, state);
 	} else if (stmt.isExportNamedDeclaration() && stmt.node.declaration) {
 		const declPath = stmt.get("declaration") as NodePath;
 		if (declPath.isFunctionDeclaration()) {
-			wrapFunctionDeclaration(declPath, state);
+			wrapFunctionDeclaration(declPath, stmt, state);
 		} else if (declPath.isVariableDeclaration()) {
 			wrapVariableDeclaration(declPath, state);
 		}

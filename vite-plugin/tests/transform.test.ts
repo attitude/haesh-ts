@@ -13,7 +13,7 @@ describe("vite transform wrapper", () => {
 			both
 		);
 		expect(out).not.toBeNull();
-		expect(out!.code).toContain("__haeshMemo(function App");
+		expect(out!.code).toContain("App = __haeshMemo(App);");
 		expect(out!.code).toContain("__haeshCanon(");
 		expect(out!.code).toContain(`from "haesh-react/runtime"`);
 		expect(out!.map).toBeTruthy(); // source map produced
