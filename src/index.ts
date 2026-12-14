@@ -769,7 +769,11 @@ export type ObjectValue<Leaf extends object = Function> = { [Key in PropertyKey]
 export type ArrayValue<Leaf extends object = Function> = Array<Value<Leaf>>;
 export type Value<Leaf extends object = Function> = Primitive | Leaf | ObjectValue<Leaf> | ArrayValue<Leaf>;
 
-/** Makes records, arrays, tuples, Maps and Sets readonly at every depth, the same way as type-fest's `ReadonlyDeep`. */
+/**
+ * Makes records, arrays, tuples, Maps and Sets readonly at every depth.
+ * Adapted from `ReadonlyDeep` in type-fest 4.35.0 by Sindre Sorhus
+ * (https://github.com/sindresorhus/type-fest), used under CC0-1.0.
+ */
 type ReadonlyDeep<T> = T extends string | number | bigint | boolean | symbol | null | undefined | void | Date | RegExp
 	? T
 	: T extends new (...args: any[]) => unknown
