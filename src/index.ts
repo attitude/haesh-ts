@@ -1,5 +1,3 @@
-import type { ReadonlyDeep } from "type-fest";
-
 const TO_STRING = Object.prototype.toString;
 const HAS_OWN = Object.prototype.hasOwnProperty;
 const IS_ARRAY = Array.isArray;
@@ -770,3 +768,41 @@ export type Primitive =
 export type ObjectValue<Leaf extends object = Function> = { [Key in PropertyKey]: Value<Leaf> };
 export type ArrayValue<Leaf extends object = Function> = Array<Value<Leaf>>;
 export type Value<Leaf extends object = Function> = Primitive | Leaf | ObjectValue<Leaf> | ArrayValue<Leaf>;
+
+/** Makes records, arrays, tuples, Maps and Sets readonly at every depth, the same way as type-fest's `ReadonlyDeep`. */
+type ReadonlyDeep<T> = T extends string | number | bigint | boolean | symbol | null | undefined | void | Date | RegExp
+	? T
+	: T extends new (...args: any[]) => unknown
+		? T
+		: T extends (...args: any[]) => unknown
+			? {} extends ReadonlyObjectDeep<T>
+				? T
+				: HasMultipleCallSignatures<T> extends true
+					? T
+					: ((...args: Parameters<T>) => ReturnType<T>) & ReadonlyObjectDeep<T>
+			: T extends Readonly<ReadonlyMap<infer K, infer V>>
+				? Readonly<ReadonlyMap<ReadonlyDeep<K>, ReadonlyDeep<V>>>
+				: T extends Readonly<ReadonlySet<infer Item>>
+					? Readonly<ReadonlySet<ReadonlyDeep<Item>>>
+					: T extends readonly [] | readonly [...never[]]
+						? readonly []
+						: T extends readonly [infer Head, ...infer Tail]
+							? readonly [ReadonlyDeep<Head>, ...ReadonlyDeep<Tail>]
+							: T extends readonly [...infer Init, infer Last]
+								? readonly [...ReadonlyDeep<Init>, ReadonlyDeep<Last>]
+								: T extends ReadonlyArray<infer Item>
+									? ReadonlyArray<ReadonlyDeep<Item>>
+									: T extends object
+										? ReadonlyObjectDeep<T>
+										: unknown;
+
+type ReadonlyObjectDeep<T extends object> = { readonly [K in keyof T]: ReadonlyDeep<T[K]> };
+
+type HasMultipleCallSignatures<T extends (...args: any[]) => unknown> =
+	T extends { (...args: infer A): unknown; (...args: infer B): unknown }
+		? B extends A
+			? A extends B
+				? false
+				: true
+			: true
+		: false;
