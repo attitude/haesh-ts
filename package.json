@@ -60,6 +60,11 @@
 	"peerDependencies": {
 		"typescript": "^5"
 	},
+	"peerDependenciesMeta": {
+		"typescript": {
+			"optional": true
+		}
+	},
 	"workspaces": [
 		"web",
 		"vite-plugin",
