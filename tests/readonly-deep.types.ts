@@ -1,5 +1,5 @@
 import type { ReadonlyDeep } from "type-fest";
-import type { Haesh } from "../src";
+import type { ArrayValue, Haesh, ObjectValue } from "../src";
 
 type Equal<A, B> = (<G>() => G extends A ? 1 : 2) extends <G>() => G extends B ? 1 : 2 ? true : false;
 type Expect<T extends true> = T;
@@ -79,6 +79,9 @@ type Shapes = [
 	{ s: Set<number[]> },
 	{ m: ReadonlyMap<string, { a: number[] }> },
 	[Date, Map<string, number[]>, Set<number[]>],
+	{ readonly a: readonly number[]; readonly b: { readonly c: readonly [number, string] } },
+	ObjectValue<Leaf>,
+	ArrayValue<Leaf>,
 ];
 
 type ShapesReachHaesh = Expect<[Shapes[number]] extends [Input] ? true : false>;
@@ -87,9 +90,20 @@ type Matches = { [I in keyof Shapes]: Equal<Of<Shapes[I]>, ReadonlyDeep<Shapes[I
 
 type AllShapesMatch = Expect<Equal<Matches[number], true>>;
 
+type InputMatches = Expect<
+	Equal<Input, null | undefined | ObjectValue<Leaf> | ArrayValue<Leaf> | ReadonlyDeep<ObjectValue<Leaf>> | ReadonlyDeep<ArrayValue<Leaf>>>
+>;
+
 declare const defaultInput: { a: number[]; f: () => number; g: Function };
 const defaultResult = defaultHaesh(defaultInput);
 type DefaultLeafMatches = Expect<Equal<typeof defaultResult, ReadonlyDeep<typeof defaultInput>>>;
+
+declare const defaultObject: ObjectValue;
+declare const defaultArray: ArrayValue;
+const defaultObjectResult = defaultHaesh(defaultObject);
+const defaultArrayResult = defaultHaesh(defaultArray);
+type DefaultObjectValueMatches = Expect<Equal<typeof defaultObjectResult, ReadonlyDeep<ObjectValue>>>;
+type DefaultArrayValueMatches = Expect<Equal<typeof defaultArrayResult, ReadonlyDeep<ArrayValue>>>;
 
 type MutableArrayRejected = Expect<Equal<Equal<Of<number[]>, number[]>, false>>;
 type NestedMutableArrayRejected = Expect<Equal<Equal<Of<{ a: number[] }>, { readonly a: number[] }>, false>>;
