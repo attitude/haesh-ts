@@ -31,7 +31,7 @@
 	},
 	"scripts": {
 		"dist": "tsup",
-		"prepublishOnly": "bun run typecheck && bun run test && bun run dist",
+		"prepublishOnly": "bun run typecheck && bun test ./tests/ && bun run dist",
 		"dev": "cd web && bun dev",
 		"docs": "cd web && bun docs",
 		"test": "bun test",
